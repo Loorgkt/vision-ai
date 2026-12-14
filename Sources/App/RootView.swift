@@ -14,11 +14,11 @@ struct RootView: View {
                 .tabItem { Label("Чат", systemImage: "bubble.left.and.bubble.right.fill") }
                 .tag(0)
 
-            RoadmapPlaceholderView(stage: .developer)
+            DevHubView()
                 .tabItem { Label("Разработка", systemImage: "hammer.fill") }
                 .tag(1)
 
-            RoadmapPlaceholderView(stage: .projects)
+            CreatorHubView()
                 .tabItem { Label("Проекты", systemImage: "folder.fill") }
                 .tag(2)
 
@@ -36,6 +36,10 @@ struct RootView: View {
         }
         .tint(DesignSystem.accent)
         .background(DesignSystem.background.ignoresSafeArea())
+        .onAppear {
+            // Очередь задач платформы: запускаем один раз (идемпотентно).
+            app.platform.start()
+        }
         .onChange(of: app.pendingVoiceText) { _, newValue in
             // «Вставить в чат» с экрана голоса → открываем чат.
             if newValue != nil {

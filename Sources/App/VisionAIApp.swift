@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import VisionCore
+import VisionPlatform
 
 /// Корневая модель приложения: сервисы, открытые один раз.
 @MainActor
@@ -15,6 +16,8 @@ final class AppModel {
     let speech: SpeechToTextController
     /// Озвучка ответов.
     let tts: TextToSpeechController
+    /// Единая платформа (Этап 5): DevEngine, креаторы, очередь задач.
+    let platform: VisionPlatform
     /// Текст из голосового ввода, ожидающий вставки в чат («Голос» → «Чат»).
     var pendingVoiceText: String?
     /// Некритичные проблемы старта (например, не удалось открыть постоянную БД — работаем во временной).
@@ -33,6 +36,11 @@ final class AppModel {
         self.memory = memory
         self.speech = SpeechToTextController()
         self.tts = TextToSpeechController(settings: settings)
+        // Провайдер модели для задач платформы: активный драйвер из настроек
+        // (ключи — в Keychain). В тестах ядра подставляется мок.
+        self.platform = VisionPlatform(roots: .standard()) {
+            try router.makeSelectedDriver()
+        }
         self.startupWarning = startupWarning
     }
 

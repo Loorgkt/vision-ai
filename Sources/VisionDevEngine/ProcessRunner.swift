@@ -34,11 +34,33 @@ public enum ProcessRunner {
     ///   - executable: путь или имя из PATH.
     ///   - cwd:рабочий каталог (песочница проекта) — изоляция файлов.
     ///   - timeout: жёсткий лимит; по истечении — SIGTERM.
+    ///
+    /// На iOS/tvOS/watchOS `Process` недоступен (Apple SDK): метод честно
+    /// бросает ошибку, `isAvailable` возвращает false, а backend выполняет
+    /// только статическую проверку с пометкой — без заглушек и падений.
     public static func run(
         _ executable: String,
         arguments: [String],
         cwd: String? = nil,
         timeout: TimeInterval = 10
+    ) throws -> ProcessResult {
+        #if os(iOS) || os(tvOS) || os(watchOS)
+        throw ProcessRunnerError.launchFailed(
+            "Подпроцессы недоступны на \(ProcessInfo.processInfo.operatingSystemVersionString) — выполнена только статическая проверка."
+        )
+        #else
+        return try runWithProcess(
+            executable, arguments: arguments, cwd: cwd, timeout: timeout
+        )
+        #endif
+    }
+
+    #if !(os(iOS) || os(tvOS) || os(watchOS))
+    private static func runWithProcess(
+        _ executable: String,
+        arguments: [String],
+        cwd: String?,
+        timeout: TimeInterval
     ) throws -> ProcessResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: resolve(executable))
@@ -98,13 +120,18 @@ public enum ProcessRunner {
             timedOut: timedOut
         )
     }
+    #endif
 
     /// Проверка доступности инструмента (кэшируется вызывающим кодом).
     public static func isAvailable(_ executable: String) -> Bool {
+        #if os(iOS) || os(tvOS) || os(watchOS)
+        return false
+        #else
         guard let result = try? run(executable, arguments: ["--version"], timeout: 5) else {
             return false
         }
         return !result.timedOut && result.exitCode == 0
+        #endif
     }
 
     private static func resolve(_ executable: String) -> String {

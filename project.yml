@@ -28,6 +28,7 @@ targets:
       - target: VisionCore
       - target: VisionDevEngine
       - target: VisionCreators
+      - target: VisionPlatform
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.vision.app
@@ -82,6 +83,22 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         DEFINES_MODULE: "YES"
 
+  # ── Фасад единой платформы Этапа 5 (очередь, аудит) ───────────────
+  VisionPlatform:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/VisionPlatform
+    dependencies:
+      - target: VisionCore
+      - target: VisionDevEngine
+      - target: VisionCreators
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.vision.platform
+        GENERATE_INFOPLIST_FILE: "YES"
+        DEFINES_MODULE: "YES"
+
   # ── Юнит-тесты ядра (без host-приложения) ─────────────────────────
   VisionCoreTests:
     type: bundle.unit-test
@@ -102,6 +119,7 @@ schemes:
         VisionCore: all
         VisionDevEngine: all
         VisionCreators: all
+        VisionPlatform: all
         VisionAI: all
         VisionCoreTests: [test]
     run:
