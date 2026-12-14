@@ -40,6 +40,16 @@ jobs:
 
           echo "потерянных_без_раннера=$LOST настоящих_ошибок=$REAL попытка=${{ github.event.workflow_run.run_attempt }}"
 
+          # Guard: не стакать два macOS-джоба — если другой CI-ран ещё активен,
+          # его macOS-джоб и так стоит в очереди; перезапуск подождёт
+          # (scheduled-retry или следующий цикл).
+          ACTIVE_CI=$(gh api "repos/$REPO/actions/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.name == "CI" and (.status == "queued" or .status == "in_progress"))] | length')
+          if [ "$ACTIVE_CI" -gt 0 ]; then
+            echo "Активных CI-ранов: $ACTIVE_CI — не стакаем macOS, выходим."
+            exit 0
+          fi
+
           if [ "$LOST" -gt 0 ] && [ "$REAL" -eq 0 ]; then
             echo "Перезапуск только потерянных джобов…"
             gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs" \

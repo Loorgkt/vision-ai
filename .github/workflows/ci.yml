@@ -13,11 +13,11 @@ on:
 permissions:
   contents: write   # публикация установочной страницы в gh-pages
 
-concurrency:
-  group: ci-${{ github.ref }}
-  # Литеральный false: выражения в cancel-in-progress вели себя непредсказуемо
-  # (push-раны отменялись при входе нового рана в группу — 14.12.2026, 3 случая).
-  cancel-in-progress: false
+# Блок concurrency УДАЛЁН (14.12.2026): группа ci-${{ github.ref }} вызывала
+# вытеснение стоящих в очереди ранов — выражение в cancel-in-progress работало
+# как true для push, а rerun-failed-jobs из auto-rerun отменял новый queued-ран
+# (3 подтверждённых случая). Без группы раны независимы; одновременность
+# macOS-джобов сдерживает guard в auto-rerun.yml.
 
 jobs:
   # ─────────────────────────────────────────────────────────────

@@ -138,7 +138,9 @@ final class TaskQueueTests: XCTestCase {
             progress(0.25, "четверть")
             progress(0.75, "три четверти")
         }
-        var seen: [Double] = []
+        let seen = SeenBox()
+        // Подписка ДО запуска: иначе ранние события уходят до регистрации
+        // подписчика (гонка, воспроизводилась на медленном CI).
         let collector = Task { [weak queue] in
             guard let queue else { return }
             for await event in queue.events() {
@@ -147,14 +149,16 @@ final class TaskQueueTests: XCTestCase {
                 }
             }
         }
+        try await Task.sleep(nanoseconds: 200_000_000)
         let task = try queue.submit(kind: .custom, title: "прогресс")
         queue.start()
         let final = await queue.waitUntilFinished(taskID: task.id, timeout: 5)
         XCTAssertEqual(final?.state, .done)
-        try await Task.sleep(nanoseconds: 150_000_000)
+        try await Task.sleep(nanoseconds: 300_000_000)
         collector.cancel()
-        XCTAssertTrue(seen.contains(0.25), "\(seen)")
-        XCTAssertTrue(seen.contains(0.75), "\(seen)")
+        let values = seen.values
+        XCTAssertTrue(values.contains(0.25), "\(values)")
+        XCTAssertTrue(values.contains(0.75), "\(values)")
     }
 
     func testSerialExecutionOrder() async throws {
@@ -183,6 +187,13 @@ final class TaskQueueTests: XCTestCase {
 }
 
 // MARK: - Вспомогательные
+
+private final class SeenBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Double] = []
+    var values: [Double] { lock.lock(); defer { lock.unlock() }; return storage }
+    func append(_ v: Double) { lock.lock(); storage.append(v); lock.unlock() }
+}
 
 private final class Counter: @unchecked Sendable {
     private let lock = NSLock()
