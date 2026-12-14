@@ -7,7 +7,9 @@ name: Scheduled retry (lost runners)
 
 on:
   schedule:
-    - cron: "*/30 * * * *"
+    # Ограниченные окна (2/сутки), а не каждые 30 минут — по требованию
+    # «не запускай бесконечные повторные CI».
+    - cron: "23 3,11 * * *"
   workflow_dispatch:
 
 permissions:
@@ -42,6 +44,12 @@ jobs:
           QUEUED=$(gh run list --repo "$REPO" --workflow CI --status queued --limit 1 --json databaseId -q 'length')
           AGE=$(( $(date -u +%s) - $(date -u -d "$UPDATED" +%s) ))
 
+          # Кап автодиспатчей: не более 3 в сутки (счётчик сегодняшних CI-ранов с event=workflow_dispatch).
+          TODAY=$(date -u +%Y-%m-%d)
+          DISPATCHED_TODAY=$(gh run list --repo "$REPO" --workflow CI --event workflow_dispatch \
+            --limit 50 --json createdAt -q "[.[] | select(.createdAt >= \"$TODAY\")] | length")
+          echo "диспатчей_сегодня=$DISPATCHED_TODAY (кап 3)"
+
           echo "последний_ран=$ID status=$STATUS conclusion=$CONCLUSION попытка=$ATTEMPT возраст_сек=$AGE активных=$ACTIVE в_очереди=$QUEUED"
 
           if [ "$STATUS" != "completed" ] || [ "$CONCLUSION" != "failure" ]; then
@@ -58,6 +66,10 @@ jobs:
           fi
           if [ "$AGE" -lt 900 ]; then
             echo "Ран слишком свежий — выходим."
+            exit 0
+          fi
+          if [ "$DISPATCHED_TODAY" -ge 3 ]; then
+            echo "Дневной кап автодиспатчей достигнут (3) — выходим."
             exit 0
           fi
 

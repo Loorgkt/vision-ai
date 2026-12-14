@@ -51,7 +51,7 @@ jobs:
     name: Сборка и тесты
     # macos-26 (arm64) страдает от нехватки мощностей (отмена через 15 мин без раннера);
     # macos-15 — другой пул, на образе есть Xcode 26.x с iOS 26 SDK и iPhone 17 Pro Max.
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -106,7 +106,7 @@ jobs:
     name: Подпись и публикация
     needs: build-and-test
     if: github.event_name != 'pull_request'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout
         uses: actions/checkout@v5
