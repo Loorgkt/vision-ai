@@ -27,6 +27,7 @@ targets:
     dependencies:
       - target: VisionCore
       - target: VisionDevEngine
+      - target: VisionCreators
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.vision.app
@@ -66,6 +67,21 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         DEFINES_MODULE: "YES"
 
+  # ── Специализированные креаторы Этапа 4 (без UI) ──────────────────
+  VisionCreators:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/VisionCreators
+    dependencies:
+      - target: VisionCore
+      - target: VisionDevEngine
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.vision.creators
+        GENERATE_INFOPLIST_FILE: "YES"
+        DEFINES_MODULE: "YES"
+
   # ── Юнит-тесты ядра (без host-приложения) ─────────────────────────
   VisionCoreTests:
     type: bundle.unit-test
@@ -85,6 +101,7 @@ schemes:
       targets:
         VisionCore: all
         VisionDevEngine: all
+        VisionCreators: all
         VisionAI: all
         VisionCoreTests: [test]
     run:
