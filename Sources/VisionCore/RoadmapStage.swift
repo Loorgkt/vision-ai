@@ -52,7 +52,9 @@ public enum RoadmapStage: Int, CaseIterable, Sendable {
 
     public var isImplemented: Bool {
         switch self {
-        case .foundation: return true   // Этап 1 поставляется этим проектом
+        case .foundation: return true   // Этап 1: чат, модели, история, CI
+        case .memory: return true       // Этап 2: MemoryStore + FTS5 + извлечение фактов + экран
+        case .voice: return true        // Этап 2: SFSpeechRecognizer + AVSpeechSynthesizer + экран
         default: return false
         }
     }

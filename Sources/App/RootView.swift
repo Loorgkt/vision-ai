@@ -5,29 +5,43 @@ import VisionCore
 /// с описанием этапа (без фиктивных кнопок и демонстрационных функций).
 struct RootView: View {
     @Environment(AppModel.self) private var app
+    /// Активная вкладка (0 = чат) — используется для перехода «Голос → Чат».
+    @State private var selectedTab = 0
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             ChatView()
                 .tabItem { Label("Чат", systemImage: "bubble.left.and.bubble.right.fill") }
+                .tag(0)
 
             RoadmapPlaceholderView(stage: .developer)
                 .tabItem { Label("Разработка", systemImage: "hammer.fill") }
+                .tag(1)
 
             RoadmapPlaceholderView(stage: .projects)
                 .tabItem { Label("Проекты", systemImage: "folder.fill") }
+                .tag(2)
 
-            RoadmapPlaceholderView(stage: .memory)
+            MemoryView()
                 .tabItem { Label("Память", systemImage: "brain.head.profile") }
+                .tag(3)
 
-            RoadmapPlaceholderView(stage: .voice)
+            VoiceView()
                 .tabItem { Label("Голос", systemImage: "mic.fill") }
+                .tag(4)
 
             SettingsView()
                 .tabItem { Label("Настройки", systemImage: "gearshape.fill") }
+                .tag(5)
         }
         .tint(DesignSystem.accent)
         .background(DesignSystem.background.ignoresSafeArea())
+        .onChange(of: app.pendingVoiceText) { _, newValue in
+            // «Вставить в чат» с экрана голоса → открываем чат.
+            if newValue != nil {
+                selectedTab = 0
+            }
+        }
         .overlay(alignment: .top) {
             if let warning = app.startupWarning {
                 StartupWarningBanner(text: warning)

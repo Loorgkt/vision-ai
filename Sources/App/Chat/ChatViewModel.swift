@@ -9,6 +9,8 @@ final class ChatViewModel {
     private let router: ModelRouter
     private let settings: SettingsStore
     private let repo: ConversationRepository
+    private let memory: MemoryStore
+    private let tts: TextToSpeechController
 
     // Состояние UI
     var messages: [ChatMessage] = []
@@ -26,11 +28,22 @@ final class ChatViewModel {
     private var currentConversationID: String?
     private var streamTask: Task<Void, Never>?
     private var didLoadHistory = false
+    /// Сообщений пользователя с последнего извлечения фактов памяти.
+    private var userMessagesSinceExtraction = 0
+    private var isExtracting = false
 
-    init(router: ModelRouter, settings: SettingsStore, conversations: ConversationRepository) {
+    init(
+        router: ModelRouter,
+        settings: SettingsStore,
+        conversations: ConversationRepository,
+        memory: MemoryStore,
+        tts: TextToSpeechController
+    ) {
         self.router = router
         self.settings = settings
         self.conversations = conversations
+        self.memory = memory
+        self.tts = tts
         self.selectedDriverID = settings.selectedDriverID
     }
 
@@ -113,6 +126,7 @@ final class ChatViewModel {
         }
         input = ""
         errorMessage = nil
+        tts.stop()
 
         do {
             if currentConversationID == nil {
@@ -126,10 +140,18 @@ final class ChatViewModel {
             let userMessage = ChatMessage(conversationID: conversationID, role: .user, content: text)
             try repo.appendMessage(userMessage)
             messages.append(userMessage)
+            userMessagesSinceExtraction += 1
             startStream(conversationID: conversationID)
         } catch {
             errorMessage = VisionError.wrap(error, provider: "хранение").localizedDescription
         }
+    }
+
+    /// Вставка распознанного голосом текста в поле ввода (пользователь проверит и отправит сам).
+    func insertVoiceText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        input = trimmed
     }
 
     func stop() {
@@ -150,7 +172,11 @@ final class ChatViewModel {
                 descriptor = driver.descriptor
                 streamingDriverLabel = driver.descriptor.chipLabel
 
-                for try await event in driver.stream(history: history, systemPrompt: nil) {
+                // Этап 2: в контекст добавляются долговровременные факты о пользователе.
+                let facts = (try? memory.contextFacts()) ?? []
+                let systemPrompt = MemoryContext.chatSystemPrompt(facts: facts)
+
+                for try await event in driver.stream(history: history, systemPrompt: systemPrompt) {
                     switch event {
                     case .started(let startedDescriptor):
                         descriptor = startedDescriptor
@@ -161,12 +187,17 @@ final class ChatViewModel {
                         break
                     }
                 }
+                let reply = streamingText
                 try persistAssistant(
                     id: assistantID,
                     conversationID: conversationID,
-                    content: streamingText,
+                    content: reply,
                     descriptor: descriptor
                 )
+                if !reply.isEmpty {
+                    tts.speak(reply)
+                }
+                maybeExtractMemory(conversationID: conversationID)
                 streamingText = ""
             } catch {
                 let visionError = VisionError.wrap(error, provider: "модель")
@@ -209,6 +240,31 @@ final class ChatViewModel {
         )
         try repo.appendMessage(message)
         messages.append(message)
+    }
+
+    // MARK: - Долговровременная память
+
+    /// Раз в `MemoryExtractor.extractionInterval` сообщений пользователя просим выбранную
+    /// модель выделить устойчивые факты и сохраняем их в MemoryStore (с дедупликацией).
+    /// Ошибки тихо пропускаются: память — второстепенная функция, чат не должен из-за неё падать.
+    private func maybeExtractMemory(conversationID: String) {
+        guard MemoryExtractor.shouldExtract(
+            userMessageCount: userMessagesSinceExtraction,
+            enabled: settings.autoExtractMemory
+        ) else { return }
+        guard !isExtracting else { return }
+        isExtracting = true
+        let history = messages
+        Task {
+            defer { isExtracting = false }
+            do {
+                let driver = try router.makeSelectedDriver()
+                let facts = try await MemoryExtractor.extract(messages: history, driver: driver)
+                try MemoryExtractor.store(facts, into: memory, conversationID: conversationID)
+            } catch {
+                // Нет сети/ключа/модель недоступна — факты не извлечены, чат работает как раньше.
+            }
+        }
     }
 
     // MARK: - Диалоги

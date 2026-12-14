@@ -9,6 +9,14 @@ final class AppModel {
     let router: ModelRouter
     let settings: SettingsStore
     let conversations: ConversationRepository
+    /// Долговровременная память (общая база с диалогами).
+    let memory: MemoryStore
+    /// Голосовой ввод (общий для чата и экрана «Голос»).
+    let speech: SpeechToTextController
+    /// Озвучка ответов.
+    let tts: TextToSpeechController
+    /// Текст из голосового ввода, ожидающий вставки в чат («Голос» → «Чат»).
+    var pendingVoiceText: String?
     /// Некритичные проблемы старта (например, не удалось открыть постоянную БД — работаем во временной).
     let startupWarning: String?
 
@@ -16,11 +24,15 @@ final class AppModel {
         router: ModelRouter,
         settings: SettingsStore,
         conversations: ConversationRepository,
+        memory: MemoryStore,
         startupWarning: String?
     ) {
         self.router = router
         self.settings = settings
         self.conversations = conversations
+        self.memory = memory
+        self.speech = SpeechToTextController()
+        self.tts = TextToSpeechController(settings: settings)
         self.startupWarning = startupWarning
     }
 
@@ -35,6 +47,7 @@ final class AppModel {
                 router: router,
                 settings: settings,
                 conversations: ConversationRepository(db: db),
+                memory: MemoryStore(db: db),
                 startupWarning: nil
             )
         } catch {
@@ -48,6 +61,7 @@ final class AppModel {
                 router: router,
                 settings: settings,
                 conversations: ConversationRepository(db: memoryDB),
+                memory: MemoryStore(db: memoryDB),
                 startupWarning: warning
             )
         }

@@ -23,7 +23,9 @@ struct ChatView: View {
                 let viewModel = ChatViewModel(
                     router: app.router,
                     settings: app.settings,
-                    conversations: app.conversations
+                    conversations: app.conversations,
+                    memory: app.memory,
+                    tts: app.tts
                 )
                 chat = viewModel
                 viewModel.onAppear()
@@ -33,6 +35,7 @@ struct ChatView: View {
 }
 
 private struct ChatScreen: View {
+    @Environment(AppModel.self) private var app
     @Bindable var chat: ChatViewModel
     @State private var showConversationMenu = false
     @State private var showModelMenu = false
@@ -56,6 +59,19 @@ private struct ChatScreen: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { conversationMenu }
                 ToolbarItem(placement: .topBarTrailing) { modelMenu }
+            }
+            .onChange(of: app.speech.transcript) {
+                // Живой голосовой ввод: распознанный текст попадает в поле ввода.
+                if app.speech.isListening {
+                    chat.input = app.speech.transcript
+                }
+            }
+            .onChange(of: app.pendingVoiceText) { _, newValue in
+                // Вставка из экрана «Голос».
+                if let text = newValue, !text.isEmpty {
+                    chat.insertVoiceText(text)
+                    app.pendingVoiceText = nil
+                }
             }
         }
     }
@@ -150,8 +166,25 @@ private struct ChatScreen: View {
     // MARK: - Ввод
 
     private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            TextField("Сообщение или задача…", text: $chat.input, axis: .vertical)
+        VStack(spacing: 6) {
+            if let reason = app.speech.unavailableReason {
+                Text(reason)
+                    .font(.caption2)
+                    .foregroundStyle(DesignSystem.warning)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            } else if app.speech.isListening {
+                Text("Слушаю… говорите")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(DesignSystem.success)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
+
+            HStack(alignment: .bottom, spacing: 10) {
+                micButton
+
+                TextField("Сообщение или задача…", text: $chat.input, axis: .vertical)
                 .lineLimit(1...5)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
@@ -192,10 +225,38 @@ private struct ChatScreen: View {
                 }
             }
             .disabled(!chat.canSend && !chat.isStreaming)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(DesignSystem.surface.opacity(0.6))
         }
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .background(DesignSystem.surface.opacity(0.6))
+    }
+
+    /// Кнопка голосового ввода: тап — начать/остановить; текст приходит в поле ввода.
+    private var micButton: some View {
+        Button {
+            app.speech.toggle()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(
+                        app.speech.isListening
+                            ? DesignSystem.warning.opacity(0.25)
+                            : DesignSystem.surfaceRaised
+                    )
+                    .frame(width: 44, height: 44)
+                if app.speech.isListening {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(DesignSystem.warning)
+                } else {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(DesignSystem.textSecondary)
+                }
+            }
+        }
+        .accessibilityLabel(app.speech.isListening ? "Остановить голосовой ввод" : "Голосовой ввод")
     }
 
     // MARK: - Меню

@@ -17,6 +17,7 @@ struct SettingsView: View {
                 localModelSection
                 cloudProvidersSection
                 customServerSection
+                voiceMemorySection
                 aboutSection
                 roadmapSection
             }
@@ -143,6 +144,29 @@ struct SettingsView: View {
             try? KeychainStore().save(key, account: ProviderCatalog.customDriverID)
             customKeyDraft = ""
         }
+    }
+
+    // MARK: - Голос и память
+
+    private var voiceMemorySection: some View {
+        Section {
+            Toggle("Озвучивать ответы", isOn: Binding(
+                get: { app.settings.speakReplies },
+                set: {
+                    app.settings.speakReplies = $0
+                    if !$0 { app.tts.stop() }
+                }
+            ))
+            Toggle("Извлекать факты памяти", isOn: Binding(
+                get: { app.settings.autoExtractMemory },
+                set: { app.settings.autoExtractMemory = $0 }
+            ))
+        } header: {
+            Text("Голос и память")
+        } footer: {
+            Text("Озвучка — встроенный синтез голоса iOS (офлайн). Факты памяти извлекает выбранная модель каждые 3 сообщения и добавляет их в контекст чата: на локальной модели — бесплатно, у облачной — за счёт её бесплатного лимита. Подробнее — на вкладках «Голос» и «Память».")
+        }
+        .listRowBackground(DesignSystem.surface)
     }
 
     // MARK: - О приложении

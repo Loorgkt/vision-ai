@@ -35,6 +35,8 @@ targets:
         INFOPLIST_KEY_UIUserInterfaceStyle: "Dark"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait"
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: "NO"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Микрофон нужен для голосового ввода сообщений."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Распознавание речи превращает ваш голос в текст сообщения."
         ENABLE_USER_SCRIPT_SANDBOXING: "YES"
 
   # ── Ядро: модели, роутер моделей, память, без UI ──────────────────

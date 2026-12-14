@@ -104,6 +104,35 @@ public final class SQLiteDB: @unchecked Sendable {
             """)
             try execute("PRAGMA user_version = 1;")
         }
+        if current < 2 {
+            // Этап 2: долговровременная память (факты о пользователе) + полнотекстовый поиск.
+            try execute(
+                """
+                CREATE TABLE IF NOT EXISTS memories (
+                    id TEXT PRIMARY KEY,
+                    text TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    conversation_id TEXT,
+                    created_at REAL NOT NULL,
+                    archived INTEGER NOT NULL DEFAULT 0
+                );
+                """
+            )
+            try execute(
+                "CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at);"
+            )
+            // Отдельная fts5-таблица (не external-content): проще и надёжнее при удалении/добавлении.
+            try execute(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+                    text,
+                    id UNINDEXED,
+                    tokenize = 'unicode61'
+                );
+                """
+            )
+            try execute("PRAGMA user_version = 2;")
+        }
     }
 
     private func userVersion() throws -> Int {

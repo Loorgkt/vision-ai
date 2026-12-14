@@ -15,6 +15,34 @@ public struct SettingsStore: @unchecked Sendable {
         static let customBaseURL = "vision.customBaseURL"
         static let customModel = "vision.customModel"
         static let launchCount = "vision.launchCount"
+        static let autoExtractMemory = "vision.autoExtractMemory"
+        static let speakReplies = "vision.speakReplies"
+        static let voiceRate = "vision.voiceRate"
+    }
+
+    /// Скорость озвучки (AVSpeechUtterance.rate, диапазон 0…1). По умолчанию 0.5.
+    public var voiceRate: Double {
+        get {
+            let value = defaults.double(forKey: Keys.voiceRate)
+            return value == 0 ? 0.5 : value
+        }
+        set { defaults.set(newValue, forKey: Keys.voiceRate) }
+    }
+
+    /// Автоматическое извлечение долговровременных фактов после сообщений пользователя.
+    /// По умолчанию включено; работает с выбранной моделью (локальной — бесплатно).
+    public var autoExtractMemory: Bool {
+        get {
+            if defaults.object(forKey: Keys.autoExtractMemory) == nil { return true }
+            return defaults.bool(forKey: Keys.autoExtractMemory)
+        }
+        set { defaults.set(newValue, forKey: Keys.autoExtractMemory) }
+    }
+
+    /// Озвучивать ответы ассистента (AVSpeechSynthesizer). Выключено по умолчанию.
+    public var speakReplies: Bool {
+        get { defaults.bool(forKey: Keys.speakReplies) }
+        set { defaults.set(newValue, forKey: Keys.speakReplies) }
     }
 
     /// Активный драйвер по умолчанию — локальная модель Apple (бесплатно и приватно).
