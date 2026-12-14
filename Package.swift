@@ -22,6 +22,16 @@ let package = Package(
             dependencies: ["VisionCore"],
             path: "Tests/VisionCoreTests"
         ),
+        .target(
+            name: "VisionDevEngine",
+            dependencies: ["VisionCore"],
+            path: "Sources/VisionDevEngine"
+        ),
+        .testTarget(
+            name: "VisionDevEngineTests",
+            dependencies: ["VisionDevEngine"],
+            path: "Tests/VisionDevEngineTests"
+        ),
         .executableTarget(
             name: "StreamSmoke",
             dependencies: ["VisionCore"],

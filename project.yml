@@ -26,6 +26,7 @@ targets:
       - path: Sources/App
     dependencies:
       - target: VisionCore
+      - target: VisionDevEngine
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ai.vision.app
@@ -51,6 +52,20 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         DEFINES_MODULE: "YES"
 
+  # ── Движок проектов Этапа 3 (без UI) ──────────────────────────────
+  VisionDevEngine:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/VisionDevEngine
+    dependencies:
+      - target: VisionCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.vision.devenngine
+        GENERATE_INFOPLIST_FILE: "YES"
+        DEFINES_MODULE: "YES"
+
   # ── Юнит-тесты ядра (без host-приложения) ─────────────────────────
   VisionCoreTests:
     type: bundle.unit-test
@@ -69,6 +84,7 @@ schemes:
     build:
       targets:
         VisionCore: all
+        VisionDevEngine: all
         VisionAI: all
         VisionCoreTests: [test]
     run:
