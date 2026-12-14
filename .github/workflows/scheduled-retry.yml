@@ -1,0 +1,74 @@
+# Безусловное самовосстановление CI при нехватке macOS-раннеров GitHub.
+# auto-rerun.yml перезапускает потерянные джобы внутри рана (до 3 попыток).
+# Этот workflow срабатывает каждые 30 минут и, если ВСЕ попытки исчерпаны
+# и единственные отказы — «раннер не получен» (0 шагов), запускает СВЕЖИЙ ран CI.
+# Настоящие ошибки сборки/тестов (REAL > 0) не перезапускаются — их чинит разработчик.
+name: Scheduled retry (lost runners)
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  maybe-dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Перезапустить CI, если он упал только из-за отсутствия раннера
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+
+          INFO=$(gh run list --repo "$REPO" --workflow CI --limit 1 \
+            --json databaseId,status,conclusion,runAttempt,updatedAt -q '.[0]')
+          if [ -z "$INFO" ] || [ "$INFO" = "null" ]; then
+            echo "CI-ранов нет — выходим."
+            exit 0
+          fi
+
+          ID=$(jq -r '.databaseId' <<<"$INFO")
+          STATUS=$(jq -r '.status' <<<"$INFO")
+          CONCLUSION=$(jq -r '.conclusion' <<<"$INFO")
+          ATTEMPT=$(jq -r '.runAttempt' <<<"$INFO")
+          UPDATED=$(jq -r '.updatedAt' <<<"$INFO")
+
+          ACTIVE=$(gh run list --repo "$REPO" --workflow CI --status in_progress --limit 1 --json databaseId -q 'length')
+          QUEUED=$(gh run list --repo "$REPO" --workflow CI --status queued --limit 1 --json databaseId -q 'length')
+          AGE=$(( $(date -u +%s) - $(date -u -d "$UPDATED" +%s) ))
+
+          echo "последний_ран=$ID status=$STATUS conclusion=$CONCLUSION попытка=$ATTEMPT возраст_сек=$AGE активных=$ACTIVE в_очереди=$QUEUED"
+
+          if [ "$STATUS" != "completed" ] || [ "$CONCLUSION" != "failure" ]; then
+            echo "Последний CI-ран не «завершён с ошибкой» — выходим."
+            exit 0
+          fi
+          if [ "$ATTEMPT" -lt 3 ]; then
+            echo "Внутренние перезапуски (auto-rerun) ещё не исчерпаны — выходим."
+            exit 0
+          fi
+          if [ "$ACTIVE" -gt 0 ] || [ "$QUEUED" -gt 0 ]; then
+            echo "Есть активный или стоящий в очереди CI-ран — выходим."
+            exit 0
+          fi
+          if [ "$AGE" -lt 900 ]; then
+            echo "Ран слишком свежий — выходим."
+            exit 0
+          fi
+
+          JOBS=$(gh api "repos/$REPO/actions/runs/$ID/jobs?filter=all&per_page=100")
+          LOST=$(jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0 and ((.labels | join(" ")) | test("macos|xcode"; "i")))] | length' <<<"$JOBS")
+          REAL=$(jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure")] | length' <<<"$JOBS")
+          echo "потерянных_без_раннера=$LOST настоящих_ошибок=$REAL"
+
+          if [ "$LOST" -gt 0 ] && [ "$REAL" -eq 0 ]; then
+            echo "Запускаем свежий CI-ран…"
+            gh workflow run CI --repo "$REPO" --ref main
+          else
+            echo "Есть настоящая ошибка сборки/тестов — нужен ручной разбор, не перезапускаем."
+          fi
