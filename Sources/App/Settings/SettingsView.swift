@@ -9,6 +9,10 @@ struct SettingsView: View {
     @State private var customURLDraft = ""
     @State private var customModelDraft = ""
     @State private var customKeyDraft = ""
+    @State private var localProbe: ConnectionProbe.Result?
+    @State private var localProbing = false
+    @State private var customProbe: ConnectionProbe.Result?
+    @State private var customProbing = false
 
     var body: some View {
         NavigationStack {
@@ -87,6 +91,23 @@ struct SettingsView: View {
                 }
                 .font(.subheadline)
             }
+
+            Button {
+                localProbing = true
+                runProbe(driverID: ProviderCatalog.onDeviceDriverID) { localProbe = $0 } finish: { localProbing = false }
+            } label: {
+                if localProbing {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else {
+                    Label("Проверить подключение", systemImage: "network")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(DesignSystem.accent)
+            .disabled(localProbing)
+            ProbeStatusView(result: localProbe)
         } header: {
             Text("Apple · на устройстве")
         } footer: {
@@ -128,6 +149,23 @@ struct SettingsView: View {
                 .autocorrectionDisabled()
             Button("Сохранить свой сервер") { saveCustomServer() }
                 .font(.subheadline.weight(.semibold))
+
+            Button {
+                customProbing = true
+                runProbe(driverID: ProviderCatalog.customDriverID) { customProbe = $0 } finish: { customProbing = false }
+            } label: {
+                if customProbing {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else {
+                    Label("Проверить подключение", systemImage: "network")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(DesignSystem.accent)
+            .disabled(customProbing)
+            ProbeStatusView(result: customProbe)
         } header: {
             Text("Свой OpenAI-совместимый сервер")
         } footer: {
@@ -143,6 +181,28 @@ struct SettingsView: View {
         if !key.isEmpty {
             try? KeychainStore().save(key, account: ProviderCatalog.customDriverID)
             customKeyDraft = ""
+        }
+    }
+
+    /// Реальная проверка подключения: короткий запрос к выбранной модели.
+    private func runProbe(
+        driverID: String,
+        store: @escaping (ConnectionProbe.Result?) -> Void,
+        finish: @escaping () -> Void
+    ) {
+        store(nil)
+        Task {
+            let result: ConnectionProbe.Result
+            do {
+                let driver = try app.router.makeDriver(driverID: driverID)
+                result = await ConnectionProbe.test(driver: driver)
+            } catch {
+                result = .failed(
+                    message: VisionError.wrap(error, provider: "модель").localizedDescription
+                )
+            }
+            store(result)
+            finish()
         }
     }
 
@@ -250,6 +310,30 @@ struct SettingsView: View {
     }
 }
 
+// MARK: - Статус проверки подключения
+
+/// Единый вывод результата ConnectionProbe для всех секций настроек.
+private struct ProbeStatusView: View {
+    let result: ConnectionProbe.Result?
+
+    var body: some View {
+        if let result {
+            switch result {
+            case .ok(let response):
+                Label("Подключение работает · модель ответила: «\(response)»", systemImage: "checkmark.circle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(DesignSystem.success)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .failed(let message):
+                Label(message, systemImage: "xmark.circle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(DesignSystem.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 // MARK: - Строка провайдера
 
 private struct ProviderKeyRow: View {
@@ -259,6 +343,8 @@ private struct ProviderKeyRow: View {
     @State private var keyDraft = ""
     @State private var modelDraft = ""
     @State private var confirmDelete = false
+    @State private var probe: ConnectionProbe.Result?
+    @State private var isProbing = false
 
     private var hasKey: Bool {
         KeychainStore().has(account: preset.id)
@@ -317,6 +403,36 @@ private struct ProviderKeyRow: View {
                 .tint(DesignSystem.accent)
                 .disabled(modelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
+
+            Button {
+                isProbing = true
+                probe = nil
+                Task {
+                    let result: ConnectionProbe.Result
+                    do {
+                        let driver = try app.router.makeDriver(driverID: preset.id)
+                        result = await ConnectionProbe.test(driver: driver)
+                    } catch {
+                        result = .failed(
+                            message: VisionError.wrap(error, provider: preset.name).localizedDescription
+                        )
+                    }
+                    probe = result
+                    isProbing = false
+                }
+            } label: {
+                if isProbing {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else {
+                    Label("Проверить подключение", systemImage: "network")
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .tint(DesignSystem.accent)
+            .disabled(isProbing)
+            ProbeStatusView(result: probe)
 
             HStack {
                 Link(destination: preset.keyPageURL) {
