@@ -28,7 +28,7 @@ jobs:
           set -uo pipefail
 
           INFO=$(gh run list --repo "$REPO" --workflow CI --limit 1 \
-            --json databaseId,status,conclusion,runAttempt,updatedAt -q '.[0]')
+            --json databaseId,status,conclusion,attempt,updatedAt -q '.[0]')
           if [ -z "$INFO" ] || [ "$INFO" = "null" ]; then
             echo "CI-ранов нет — выходим."
             exit 0
@@ -37,7 +37,7 @@ jobs:
           ID=$(jq -r '.databaseId' <<<"$INFO")
           STATUS=$(jq -r '.status' <<<"$INFO")
           CONCLUSION=$(jq -r '.conclusion' <<<"$INFO")
-          ATTEMPT=$(jq -r '.runAttempt' <<<"$INFO")
+          ATTEMPT=$(jq -r '.attempt' <<<"$INFO")
           UPDATED=$(jq -r '.updatedAt' <<<"$INFO")
 
           ACTIVE=$(gh run list --repo "$REPO" --workflow CI --status in_progress --limit 1 --json databaseId -q 'length')
