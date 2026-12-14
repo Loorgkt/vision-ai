@@ -1,0 +1,268 @@
+# ═══ СКОПИРУЙТЕ ВСЁ ЭТОТ ФАЙЛ ЦЕЛИКОМ ═══
+# На GitHub: репозиторий → Add file → Create new file →
+# введите путь .github/workflows/ci.yml → вставьте содержимое → Commit changes.
+# (Строчки с # — обычные комментарии, они безвредны.)
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+  schedule:
+    # Ежедневная пересборка: держит свежую подпись (бесплатный Apple ID живёт 7 дней)
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: write   # публикация установочной страницы в gh-pages
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ─────────────────────────────────────────────────────────────
+  # 0) Ядро (VisionCore): swift test + интеграционный SSE-smoke на Linux
+  #    Быстрый фидбек: логика драйверов, БД, роутера без macOS-раннера.
+  # ─────────────────────────────────────────────────────────────
+  core-tests-linux:
+    name: "Ядро: swift test (Linux)"
+    runs-on: ubuntu-latest
+    container: swift:6.4.3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Зависимости (sqlite3, python3 для мока)
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends libsqlite3-dev python3
+
+      - name: Юнит-тесты ядра
+        run: swift test -j 2
+
+      - name: "Интеграционный smoke: SSE-поток через реальный HTTP"
+        run: |
+          python3 Scripts/sse_mock_server.py 8091 &
+          sleep 1
+          swift run StreamSmoke http://127.0.0.1:8091/v1
+
+  # ─────────────────────────────────────────────────────────────
+  # 1) Сборка + юнит-тесты на симуляторе (без подписи, без Apple ID)
+  # ─────────────────────────────────────────────────────────────
+  build-and-test:
+    name: Сборка и тесты
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: XcodeGen
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Генерация Xcode-проекта
+        run: xcodegen generate
+
+      - name: Выбор симулятора
+        id: dest
+        run: echo "destination=$(scripts/ios_destination.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Сборка и юнит-тесты
+        run: |
+          set -o pipefail
+          xcodebuild build test \
+            -project VisionAI.xcodeproj \
+            -scheme VisionAI \
+            -destination "${{ steps.dest.outputs.destination }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            resultBundlePath=TestResults.xcresult \
+            2>&1 | tee xcodebuild.log
+
+      - name: Артефакты (журнал сборки и тесты)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-and-test-results
+          path: |
+            xcodebuild.log
+            TestResults.xcresult
+          if-no-files-found: ignore
+
+  # ─────────────────────────────────────────────────────────────
+  # 2) Подпись + публикация установочной страницы (нужны секреты)
+  #    Запускается только на push/schedule/dispatch (не на PR)
+  # ─────────────────────────────────────────────────────────────
+  sign-and-publish:
+    name: Подпись и публикация
+    needs: build-and-test
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Проверка секретов подписи
+        id: guard
+        env:
+          CERT: ${{ secrets.APPLE_CERT_P12_B64 }}
+        run: |
+          if [ -n "$CERT" ]; then
+            echo "has_signing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_signing=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Секреты подписи не настроены — этап публикации пропущен (см. docs/02-build-and-install.md)."
+          fi
+
+      - name: XcodeGen
+        if: steps.guard.outputs.has_signing == 'true'
+        run: |
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+
+      - name: Распаковка сертификата и профиля
+        if: steps.guard.outputs.has_signing == 'true'
+        env:
+          CERT_B64: ${{ secrets.APPLE_CERT_P12_B64 }}
+          PROFILE_B64: ${{ secrets.APPLE_PROFILE_B64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing
+          echo "$CERT_B64" | base64 --decode > signing/cert.p12
+          echo "$PROFILE_B64" | base64 --decode > signing/profile.mobileprovision
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain"
+          security create-keychain -p "ci-temp-pass" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "ci-temp-pass" "$KEYCHAIN_PATH"
+          security import signing/cert.p12 -k "$KEYCHAIN_PATH" -P "$CERT_PASSWORD" \
+            -T /usr/bin/codesign -T /usr/bin/security
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security set-key-partition-list -S apple-tool:,apple: -k "ci-temp-pass" "$KEYCHAIN_PATH" >/dev/null
+
+      - name: Сборка .ipa (Development-подпись)
+        if: steps.guard.outputs.has_signing == 'true'
+        env:
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          PROFILE_NAME: ${{ secrets.APPLE_PROFILE_NAME }}
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          xcodebuild -project VisionAI.xcodeproj -scheme VisionAI -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/VisionAI.xcarchive" \
+            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
+            DEVELOPMENT_TEAM="$TEAM" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Development" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            archive 2>&1 | tee archive.log
+
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>development</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>teamID</key><string>${TEAM}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>ai.vision.app</key><string>${PROFILE_NAME}</string>
+            </dict>
+            <key>compileBitcode</key><false/>
+            <key>stripSwiftSymbols</key><true/>
+            <key>thinning</key><string>&lt;none&gt;</string>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/VisionAI.xcarchive" \
+            -exportPath dist \
+            -exportOptionsPlist ExportOptions.plist
+
+      - name: Подготовка установочной страницы
+        if: steps.guard.outputs.has_signing == 'true'
+        env:
+          OWNER: ${{ github.repository_owner }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+          SITE="$RUNNER_TEMP/site"
+          mkdir -p "$SITE"
+          IPA="$(ls dist/*.ipa | head -n 1)"
+          cp "$IPA" "$SITE/VisionAI.ipa"
+          BASE="https://${OWNER}.github.io/${REPO_NAME}"
+          VERSION="${GITHUB_RUN_NUMBER}"
+
+          cat > "$SITE/manifest.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>items</key>
+            <array>
+              <dict>
+                <key>assets</key>
+                <array>
+                  <dict>
+                    <key>kind</key><string>software-package</string>
+                    <key>url</key><string>${BASE}/VisionAI.ipa</string>
+                  </dict>
+                </array>
+                <key>metadata</key>
+                <dict>
+                  <key>bundle-identifier</key><string>ai.vision.app</string>
+                  <key>bundle-version</key><string>${VERSION}</string>
+                  <key>kind</key><string>software</string>
+                  <key>title</key><string>VISION AI</string>
+                </dict>
+              </dict>
+            </array>
+          </dict>
+          </plist>
+          EOF
+          # Резервная копия с расширением .xml (некоторые хосты отдают .plist с неверным MIME)
+          cp "$SITE/manifest.plist" "$SITE/manifest.xml"
+
+          cat > "$SITE/install.html" <<EOF
+          <!DOCTYPE html>
+          <html lang="ru">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>VISION AI — установка</title>
+            <style>
+              body { background:#0a0e14; color:#e8eef7; font-family:-apple-system,sans-serif;
+                     display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
+              .card { text-align:center; padding:32px 24px; max-width:420px; }
+              h1 { font-size:28px; letter-spacing:2px; margin:0 0 8px;
+                   background:linear-gradient(90deg,#4dd6ff,#9b7bff); -webkit-background-clip:text; color:transparent; }
+              p { color:#8b97ab; line-height:1.5; }
+              a.btn { display:inline-block; margin-top:20px; padding:16px 32px; border-radius:14px;
+                      background:linear-gradient(90deg,#2aa8ff,#7a5cff); color:#fff; text-decoration:none;
+                      font-size:18px; font-weight:600; }
+              a.fallback { display:inline-block; margin-top:14px; color:#5f6c81; font-size:14px; }
+              .ver { color:#4a5568; font-size:13px; margin-top:24px; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h1>VISION AI</h1>
+              <p>Сборка #${VERSION}<br>Откройте ссылку <b>в Safari на iPhone</b> и нажмите «Установить».</p>
+              <a class="btn" href="itms-services://?action=download-manifest&amp;url=${BASE}/manifest.plist">Установить</a>
+              <a class="fallback" href="itms-services://?action=download-manifest&amp;url=${BASE}/manifest.xml">Резервная ссылка</a>
+              <div class="ver">Подпись: Development · действует 7 дней (пересобирается ежедневно)</div>
+            </div>
+          </body>
+          </html>
+          EOF
+
+      - name: Публикация на GitHub Pages (gh-pages)
+        if: steps.guard.outputs.has_signing == 'true'
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ${{ runner.temp }}/site
+          force_orphan: true

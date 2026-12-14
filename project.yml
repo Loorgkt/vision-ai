@@ -1,0 +1,77 @@
+# VISION AI — Xcode-проект генерируется из этого файла (XcodeGen).
+# Локально/в CI: xcodegen generate → VisionAI.xcodeproj
+name: VisionAI
+
+options:
+  bundleIdPrefix: ai.vision
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"          # Swift 5 language mode (конкурентность доступна, строгость ниже — меньше рисков на первой сборке)
+    TARGETED_DEVICE_FAMILY: "1"   # iPhone
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic    # CI подменяет на Manual при наличии секретов подписи
+    DEVELOPMENT_TEAM: ""
+
+targets:
+  # ── Основное приложение (SwiftUI) ─────────────────────────────────
+  VisionAI:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/App
+    dependencies:
+      - target: VisionCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.vision.app
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_CFBundleDisplayName: "VISION AI"
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+        INFOPLIST_KEY_UIUserInterfaceStyle: "Dark"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait"
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: "NO"
+        ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+
+  # ── Ядро: модели, роутер моделей, память, без UI ──────────────────
+  VisionCore:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Sources/VisionCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.vision.core
+        GENERATE_INFOPLIST_FILE: "YES"
+        DEFINES_MODULE: "YES"
+
+  # ── Юнит-тесты ядра (без host-приложения) ─────────────────────────
+  VisionCoreTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/VisionCoreTests
+    dependencies:
+      - target: VisionCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.vision.coretests
+        GENERATE_INFOPLIST_FILE: "YES"
+
+schemes:
+  VisionAI:
+    build:
+      targets:
+        VisionCore: all
+        VisionAI: all
+        VisionCoreTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - VisionCoreTests

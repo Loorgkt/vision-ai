@@ -1,0 +1,22 @@
+# Xcode / XcodeGen
+*.xcodeproj/
+Generated/
+xcuserdata/
+DerivedData/
+*.xcresult
+*.xcarchive
+
+# Зависимости
+.build/
+Pods/
+
+# Секреты и подписи (НИКОГДА не коммитить)
+*.p12
+*.mobileprovision
+*.certSigningRequest
+ExportOptions.plist
+secrets.env
+
+# Системное
+.DS_Store
+*.log
