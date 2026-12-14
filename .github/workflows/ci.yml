@@ -15,7 +15,9 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Литеральный false: выражения в cancel-in-progress вели себя непредсказуемо
+  # (push-раны отменялись при входе нового рана в группу — 14.12.2026, 3 случая).
+  cancel-in-progress: false
 
 jobs:
   # ─────────────────────────────────────────────────────────────
