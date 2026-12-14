@@ -49,10 +49,22 @@ jobs:
   # ─────────────────────────────────────────────────────────────
   build-and-test:
     name: Сборка и тесты
-    runs-on: macos-26
+    # macos-26 (arm64) страдает от нехватки мощностей (отмена через 15 мин без раннера);
+    # macos-15 — другой пул, на образе есть Xcode 26.x с iOS 26 SDK и iPhone 17 Pro Max.
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Выбор Xcode 26 (iOS 26 SDK)
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$XCODE" ]; then
+            echo "DEVELOPERDIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+            echo "Выбран Xcode: $XCODE"
+          else
+            echo "Xcode 26 не найден — используем системный по умолчанию"
+          fi
 
       - name: XcodeGen
         run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -94,10 +106,18 @@ jobs:
     name: Подпись и публикация
     needs: build-and-test
     if: github.event_name != 'pull_request'
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Выбор Xcode 26 (iOS 26 SDK)
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$XCODE" ]; then
+            echo "DEVELOPERDIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
+            echo "Выбран Xcode: $XCODE"
+          fi
 
       - name: Проверка секретов подписи
         id: guard
