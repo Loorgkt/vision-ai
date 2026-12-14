@@ -22,9 +22,16 @@ public struct CheckOutcome: Codable, Equatable, Sendable {
 
 public protocol ExecutionBackend: Sendable {
     var name: String { get }
-    /// Запуск проекта в среде исполнения. Для статической среды «запуск» =
-    /// проверки; для превью — валидация плана запуска.
-    func execute(project: Project) -> CheckOutcome
+    /// Запуск проекта в среде исполнения. `sandboxRoot` — корень песочницы
+    /// (где лежит каталог проекта); статические бэкенды его не используют.
+    func execute(project: Project, sandboxRoot: URL) -> CheckOutcome
+}
+
+extension ExecutionBackend {
+    /// Удобство для статических бэкенов и вызовов без песочницы на диске.
+    func execute(project: Project) -> CheckOutcome {
+        execute(project: project, sandboxRoot: ProjectStore.defaultRoot())
+    }
 }
 
 /// Статическая среда исполнения: реальные проверки структуры и кода.
@@ -35,7 +42,8 @@ public struct StaticCheckBackend: ExecutionBackend {
 
     public init() {}
 
-    public func execute(project: Project) -> CheckOutcome {
+    public func execute(project: Project, sandboxRoot: URL) -> CheckOutcome {
+        _ = sandboxRoot
         let report = CheckRunner.run(project: project)
         var notes: [String] = []
         if project.manifest.kind.supportsLocalPreview {

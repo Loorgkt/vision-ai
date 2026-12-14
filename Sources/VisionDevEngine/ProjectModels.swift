@@ -9,6 +9,7 @@ public enum ProjectKind: String, Codable, CaseIterable, Sendable {
     case webApp
     case game
     case python
+    case pythonGUI
     case telegramBot
 
     public var displayName: String {
@@ -17,6 +18,7 @@ public enum ProjectKind: String, Codable, CaseIterable, Sendable {
         case .webApp: return "Веб-приложение"
         case .game: return "Игра"
         case .python: return "Python-программа"
+        case .pythonGUI: return "GUI-приложение (Python)"
         case .telegramBot: return "Telegram-бот"
         }
     }
@@ -25,7 +27,7 @@ public enum ProjectKind: String, Codable, CaseIterable, Sendable {
     public var entryFile: String {
         switch self {
         case .website, .webApp, .game: return "index.html"
-        case .python: return "main.py"
+        case .python, .pythonGUI: return "main.py"
         case .telegramBot: return "bot.py"
         }
     }
@@ -34,9 +36,28 @@ public enum ProjectKind: String, Codable, CaseIterable, Sendable {
     public var supportsLocalPreview: Bool {
         switch self {
         case .website, .webApp, .game: return true
-        case .python, .telegramBot: return false
+        case .python, .pythonGUI, .telegramBot: return false
         }
     }
+
+    /// Политика реального выполнения (см. ProcessExecutionBackend):
+    /// как запускать entry в песочнице среды (Linux/CI/macOS без UI).
+    public var executionPolicy: ExecutionPolicy {
+        switch self {
+        case .python: return .compileAndRun
+        case .pythonGUI: return .compileOnly(reason: "GUI требует настольной среды с дисплеем — на iPhone не запускается")
+        case .telegramBot: return .compileOnly(reason: "Бот требует сети и токена Telegram — выполняется во внешней среде")
+        case .website, .webApp, .game: return .compileOnly(reason: "Веб-проекты выполняются в изолированном превью (WKWebView на iOS)")
+        }
+    }
+}
+
+/// Как движок исполняет проект в среде выполнения (честные режимы).
+public enum ExecutionPolicy: Equatable, Sendable {
+    /// Компиляция/проверка синтаксиса + реальный запуск entry-файла.
+    case compileAndRun
+    /// Только проверка синтаксиса; причина, почему полный запуск не здесь.
+    case compileOnly(reason: String)
 }
 
 /// Файл проекта (относительный пposix-путь внутри песочницы проекта).

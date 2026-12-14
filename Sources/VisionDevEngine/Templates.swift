@@ -23,6 +23,7 @@ public enum Templates {
         case .webApp: return webApp(name: safeName)
         case .game: return game(name: safeName)
         case .python: return python(name: safeName)
+        case .pythonGUI: return pythonGUI(name: safeName)
         case .telegramBot: return telegramBot(name: safeName)
         }
     }
@@ -519,6 +520,66 @@ public enum Templates {
 
             Движок выполняет статическую проверку синтаксиса (отступы,
             скобки, строки). Итоговый запуск — в среде с Python 3.
+            """),
+        ]
+    }
+
+    // MARK: - GUI-приложение (Python + tkinter)
+
+    private static func pythonGUI(name: String) -> [TemplateFile] {
+        [
+            TemplateFile(path: "main.py", content: """
+            #!/usr/bin/env python3
+            \"\"\"
+            \(name) — GUI-приложение (tkinter).
+
+            Запуск (настольная среда с дисплеем): python3 main.py
+            На iPhone не запускается: проверяется статически, экспорт для
+            настольного запуска.
+            \"\"\"
+
+            import tkinter as tk
+            from tkinter import ttk
+
+
+            class App:
+                def __init__(self, root: tk.Tk) -> None:
+                    root.title("\(name)")
+                    root.geometry("360x240")
+                    self.label = ttk.Label(root, text="Добро пожаловать!")
+                    self.label.pack(pady=16)
+                    button = ttk.Button(root, text="Нажми меня", command=self.on_click)
+                    button.pack(pady=8)
+                    self.count = 0
+
+                def on_click(self) -> None:
+                    self.count += 1
+                    self.label.config(text="Нажатий: {0}".format(self.count))
+
+
+            def main() -> int:
+                root = tk.Tk()
+                App(root)
+                root.mainloop()
+                return 0
+
+
+            if __name__ == "__main__":
+                raise SystemExit(main())
+            """),
+            TemplateFile(path: "README.md", content: """
+            # \(name) — GUI (tkinter)
+
+            ## Запуск (настольная среда)
+
+            ```bash
+            python3 main.py
+            ```
+
+            ## Проверка движком
+
+            Статическая проверка синтаксиса (py_compile). Полный запуск
+            требует дисплея — на iPhone невозможен (честное ограничение).
             """),
         ]
     }

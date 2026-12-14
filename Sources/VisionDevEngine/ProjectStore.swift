@@ -93,12 +93,16 @@ public final class ProjectStore: @unchecked Sendable {
         var files: [ProjectFile] = []
         if let enumerator = fileManager.enumerator(at: dir, includingPropertiesForKeys: nil) {
             for case let url as URL in enumerator {
-                guard url.pathExtension != "json" || url.lastPathComponent != "manifest.json" else {
-                    continue
-                }
                 guard !url.hasDirectoryPath else { continue }
                 let rel = url.path.replacingOccurrences(of: dir.path + "/", with: "")
-                guard rel != "manifest.json" else { continue }
+                // Служебные файлы не входят в состав проекта:
+                // манифест, история разработки, кэш Python.
+                guard rel != "manifest.json",
+                      rel != DevelopmentLog.fileName,
+                      !rel.hasPrefix("__pycache__/"),
+                      !rel.hasSuffix(".pyc") else {
+                    continue
+                }
                 guard let data = try? Data(contentsOf: url),
                       let content = String(data: data, encoding: .utf8) else {
                     continue
