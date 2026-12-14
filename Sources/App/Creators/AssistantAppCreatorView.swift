@@ -157,6 +157,10 @@ struct AssistantAppCreatorView: View {
         .scrollContentBackground(.hidden)
         .background(DesignSystem.backgroundGradient.ignoresSafeArea())
         .navigationTitle("AI App Creator")
+        .onChange(of: spec) { _, _ in
+            exportURL = nil
+            testResult = nil
+        }
         .overlay(alignment: .bottom) {
             if busy {
                 ProgressView("Выполняется…")

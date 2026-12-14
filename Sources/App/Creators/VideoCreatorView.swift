@@ -196,7 +196,7 @@ struct VideoProjectDetailView: View {
             } header: {
                 Text("Таймлайн")
             } footer: {
-                Text("Рендер выполняется AVFoundation на iPhone по экспортированному манифесту.")
+                Text("Экспортируется только манифест; импорт видеофайлов и рендер в приложении пока не реализованы.")
                     .font(.caption)
             }
 
@@ -307,6 +307,8 @@ struct VideoProjectDetailView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { load() }
+        .onChange(of: timeline) { _, _ in exportURL = nil }
+        .onChange(of: subtitlesText) { _, _ in exportURL = nil }
         .overlay(alignment: .bottom) {
             if busy {
                 ProgressView("Выполняется…")
@@ -464,7 +466,7 @@ struct VideoProjectDetailView: View {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let data = try encoder.encode(manifest)
                 exportURL = exportToTemp(data, name: "\(title)-manifest.json")
-                statusText = "Манифест экспортирован (\(data.count) байт). Рендер — AVFoundation на iPhone."
+                statusText = "Манифест экспортирован (\(data.count) байт). Рендер видео в приложении пока не реализован."
             } catch {
                 errorText = "Экспорт не удался: \(error)"
             }

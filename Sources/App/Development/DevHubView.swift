@@ -5,9 +5,11 @@ import VisionPlatform
 
 /// Общая выгрузка данных в temp-файл для ShareLink (имя файла сохраняется).
 func exportToTemp(_ data: Data, name: String) -> URL? {
-    let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent(name)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let safeName = URL(fileURLWithPath: name).lastPathComponent
+    let url = directory.appendingPathComponent(safeName.isEmpty ? "export" : safeName)
     do {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
         return url
     } catch {
@@ -405,8 +407,7 @@ struct DevProjectDetailView: View {
                     ? "Проверка пройдена: \(outcome.report.summary)"
                     : "Проверка провалена: \(outcome.report.summary)"
                 if !outcome.passed {
-                    let errors = outcome.report.results
-                        .flatMap(\.findings)
+                    let errors = outcome.report.allFindings
                         .filter { $0.severity == .error }
                         .prefix(5)
                         .map { "\($0.file):\($0.line) — \($0.message)" }
@@ -414,7 +415,9 @@ struct DevProjectDetailView: View {
                         errorText = errors.joined(separator: "\n")
                     }
                 }
+                let displayedError = errorText
                 reload()
+                errorText = displayedError
             } catch {
                 errorText = "Ошибка проверки: \(error)"
             }
@@ -426,6 +429,8 @@ struct DevProjectDetailView: View {
         busy = true
         statusText = nil
         let request = instruction
+        exportURL = nil
+        exportPrepared = false
         Task {
             do {
                 let driver = try app.router.makeSelectedDriver()
@@ -503,7 +508,7 @@ struct QueueContentView: View {
         List {
             if tasks.isEmpty {
                 Section {
-                    Text("Очередь пуста. Задачи появятся здесь при запуске проверок, разработки или экспорта.")
+                    Text("Очередь пуста. Действия на экране проекта сейчас выполняются напрямую и в очередь не добавляются.")
                         .font(.footnote)
                         .foregroundStyle(DesignSystem.textSecondary)
                 }

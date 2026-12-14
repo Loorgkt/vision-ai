@@ -274,6 +274,7 @@ struct RobloxProjectDetailView: View {
         busy = true
         statusText = nil
         let request = aiRequest
+        exportURL = nil
         Task {
             do {
                 let driver = try app.router.makeSelectedDriver()
@@ -350,7 +351,7 @@ struct ImageCreatorView: View {
             } header: {
                 Text("Генерация")
             } footer: {
-                Text("Источник: ваш OpenAI-совместимый сервер (Настройки → Свой сервер), ключ в Keychain. Без настройки — генерация недоступна.")
+                Text("Источник: ваш OpenAI-совместимый сервер (Настройки → Свой сервер), ключ в Keychain. Генерация может быть платной — проверьте тариф провайдера до запуска.")
                     .font(.caption)
             }
 
@@ -447,11 +448,13 @@ struct ImageCreatorView: View {
                     busy = false
                     return
                 }
-                let driver = OpenAICompatibleImageDriver(baseURL: baseURL, apiKey: key)
+                let imageBaseURL = baseURL.lastPathComponent == "v1" ? baseURL.deletingLastPathComponent() : baseURL
+                let driver = OpenAICompatibleImageDriver(baseURL: imageBaseURL, apiKey: key)
                 let images = try await driver.generate(request)
                 for image in images {
                     _ = try library.save(image, projectID: libraryID)
                 }
+                exportURL = nil
                 statusText = "Сохранено изображений: \(images.count)."
                 prompt = ""
                 reloadLibrary()
