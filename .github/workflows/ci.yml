@@ -37,6 +37,9 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends libsqlite3-dev python3
 
+      - name: Тесты выбора симулятора
+        run: python3 -m unittest discover -s scripts/tests -v
+
       - name: Юнит-тесты ядра
         run: swift test -j 2
 
@@ -74,6 +77,13 @@ jobs:
       - name: Генерация Xcode-проекта
         run: xcodegen generate
 
+      - name: Сборка для iPhone без подписи
+        run: |
+          set -o pipefail
+          xcodebuild build -project VisionAI.xcodeproj -scheme VisionAI \
+            -configuration Debug -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee iphone-build.log
+
       - name: Выбор симулятора
         id: dest
         # bash-обёртка: веб-загрузка GitHub не сохраняет +x у файлов
@@ -97,6 +107,7 @@ jobs:
           name: build-and-test-results
           path: |
             xcodebuild.log
+            iphone-build.log
             TestResults.xcresult
           if-no-files-found: ignore
 
