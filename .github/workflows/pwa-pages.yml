@@ -24,6 +24,7 @@ jobs:
           node --check web/app.js
           node --check web/developer.js
           node --check web/planner.js
+          node --check web/review.js
           node --check web/zip.js
           node --check web/image-tools.js
           node --check web/sw.js
