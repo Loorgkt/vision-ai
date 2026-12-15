@@ -1,7 +1,7 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const STORE = 'vision.web.v1';
-const initial = () => ({conversations: [], current: null, memory: [], settings: {url:'', model:'', speak:false}});
+const initial = () => ({conversations: [], current: null, memory: [], projects: [], currentProject: null, settings: {url:'', model:'', speak:false}});
 let state = initial(), secret = '', controller = null;
 try { const saved = JSON.parse(localStorage.getItem(STORE) || 'null'); if(saved && Array.isArray(saved.conversations) && Array.isArray(saved.memory)) state = {...initial(), ...saved, settings:{...initial().settings, ...saved.settings}}; } catch (_) { showStorageWarning(); }
 function showStorageWarning(){ setTimeout(()=>{ $('chatError').hidden=false; $('chatError').textContent='Локальное хранилище недоступно или повреждено. Не очищайте данные сайта без резервной копии.'; },0); }
@@ -10,10 +10,11 @@ function uid(){ return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Mat
 function current(){ return state.conversations.find(c=>c.id===state.current); }
 function createChat(){ const chat={id:uid(),title:'Новый диалог',messages:[]}; state.conversations.unshift(chat); state.current=chat.id; persist(); render(); return chat; }
 function el(tag, text, className){ const node=document.createElement(tag); if(text!==undefined) node.textContent=text; if(className) node.className=className; return node; }
-function view(name){ document.querySelectorAll('.view').forEach(e=>e.classList.toggle('active', e.id===name)); document.querySelectorAll('.nav').forEach(e=>e.classList.toggle('active', e.dataset.view===name)); window.scrollTo(0,0); }
+function view(name){ document.querySelectorAll('.view').forEach(e=>e.classList.toggle('active', e.id===name)); document.querySelectorAll('.nav').forEach(e=>e.classList.toggle('active', e.dataset.view===name)); window.scrollTo(0,0); document.dispatchEvent(new CustomEvent('vision:view',{detail:name})); }
 for(const b of document.querySelectorAll('.nav')) b.addEventListener('click',()=>view(b.dataset.view));
 for(const b of document.querySelectorAll('[data-go]')) b.addEventListener('click',()=>view(b.dataset.go));
 function render(){
+ $('dashboardChats').textContent=String(state.conversations.length); $('dashboardProjects').textContent=String(Array.isArray(state.projects)?state.projects.length:0); $('dashboardModel').textContent=state.settings.model || 'Не настроена';
  const list=$('conversationList'); list.replaceChildren(); $('chatCount').textContent=String(state.conversations.length);
  for(const c of state.conversations){ const b=el('button',c.title); b.type='button'; b.className=c.id===state.current?'selected':''; b.addEventListener('click',()=>{if(controller)return;state.current=c.id;persist();render();});list.append(b); }
  const box=$('messages'); box.replaceChildren(); const chat=current();

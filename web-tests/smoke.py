@@ -7,7 +7,7 @@ with sync_playwright() as p:
     errors=[]
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.goto('http://127.0.0.1:8765/',wait_until='networkidle')
-    assert page.locator('h1:visible').inner_text() == 'Чем займёмся?'
+    assert page.locator('h1:visible').inner_text() == 'Добро пожаловать в VISION'
     page.locator('[data-view=memory]').click()
     page.locator('#memoryInput').fill('Отвечай по-русски')
     page.get_by_role('button',name='Добавить',exact=True).click()
