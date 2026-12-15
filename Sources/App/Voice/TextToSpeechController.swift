@@ -57,11 +57,8 @@ final class TextToSpeechController: NSObject, AVSpeechSynthesizerDelegate {
     /// Подбор голоса: кириллица → русский, иначе локаль устройства, иначе первый подходящий.
     private static func bestVoice(for text: String) -> AVSpeechSynthesisVoice? {
         let language: String
-        if text.contains(where: { $0.isCyrillic }) {
+        if text.unicodeScalars.contains(where: { (0x0400...0x052F).contains($0.value) }) {
             language = "ru-RU"
-        } else if text.contains(where: { $0.isLatin }) {
-            let deviceLanguage = Locale.current.identifier // например, ru_RU или en_US
-            language = deviceLanguage.replacingOccurrences(of: "_", with: "-")
         } else {
             language = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
         }

@@ -37,8 +37,8 @@ struct VoiceView: View {
                             .font(.system(size: 64, weight: .light))
                             .foregroundStyle(
                                 app.speech.isListening
-                                    ? DesignSystem.warning
-                                    : DesignSystem.headerGradient
+                                    ? AnyShapeStyle(DesignSystem.warning)
+                                    : AnyShapeStyle(DesignSystem.headerGradient)
                             )
                         Text(listenButtonTitle)
                             .font(.subheadline.weight(.semibold))
