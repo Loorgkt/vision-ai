@@ -1,4 +1,6 @@
 import SwiftUI
+import AVFoundation
+import UniformTypeIdentifiers
 import VisionCore
 import VisionCreators
 
@@ -174,7 +176,10 @@ struct VideoProjectDetailView: View {
     @State private var errorText: String?
     @State private var validationProblems: [String] = []
     @State private var busy = false
+    @State private var projectLoaded = false
     @State private var showAddClip = false
+    @State private var showFileImporter = false
+    @State private var renderedURL: URL?
     @State private var newClipName = ""
     @State private var newClipDuration = "10"
     @State private var exportURL: URL?
@@ -196,7 +201,7 @@ struct VideoProjectDetailView: View {
             } header: {
                 Text("Таймлайн")
             } footer: {
-                Text("Экспортируется только манифест; импорт видеофайлов и рендер в приложении пока не реализованы.")
+                Text("Рендер поддерживает простую склейку импортированных файлов без эффектов, переходов и субтитров. Размер и частота кадров при экспорте определяются исходником и настройками AVFoundation. На iPhone ещё не проверено.")
                     .font(.caption)
             }
 
@@ -213,9 +218,15 @@ struct VideoProjectDetailView: View {
                 }
                 .onDelete(perform: deleteClips)
                 Button {
+                    showFileImporter = true
+                } label: {
+                    Label("Импортировать видео из Файлов", systemImage: "square.and.arrow.down")
+                }
+                .disabled(busy)
+                Button {
                     showAddClip = true
                 } label: {
-                    Label("Добавить клип", systemImage: "plus")
+                    Label("Добавить описание клипа", systemImage: "plus")
                 }
                 .disabled(busy)
             }
@@ -288,6 +299,18 @@ struct VideoProjectDetailView: View {
                         .font(.caption)
                         .foregroundStyle(DesignSystem.danger)
                 }
+                if let renderedURL {
+                    ShareLink(item: renderedURL) {
+                        Label("Поделиться видео MP4", systemImage: "square.and.arrow.up")
+                    }
+                } else {
+                    Button {
+                        renderVideo()
+                    } label: {
+                        Label("Собрать видео MP4", systemImage: "film")
+                    }
+                    .disabled(busy || timeline.segments.isEmpty)
+                }
                 if let exportURL {
                     ShareLink(item: exportURL) {
                         Label("Экспорт манифеста (JSON)", systemImage: "square.and.arrow.up")
@@ -302,13 +325,20 @@ struct VideoProjectDetailView: View {
                 }
             }
         }
+        .disabled(!projectLoaded)
         .scrollContentBackground(.hidden)
         .background(DesignSystem.backgroundGradient.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { load() }
-        .onChange(of: timeline) { _, _ in exportURL = nil }
-        .onChange(of: subtitlesText) { _, _ in exportURL = nil }
+        .onChange(of: timeline) { _, _ in exportURL = nil; renderedURL = nil }
+        .onChange(of: subtitlesText) { _, _ in exportURL = nil; renderedURL = nil }
+        .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.movie]) { result in
+            switch result {
+            case .success(let url): importVideo(url)
+            case .failure(let error): errorText = "Импорт не удался: \(error.localizedDescription)"
+            }
+        }
         .overlay(alignment: .bottom) {
             if busy {
                 ProgressView("Выполняется…")
@@ -348,13 +378,18 @@ struct VideoProjectDetailView: View {
     private func load() {
         do {
             let store = app.platform.creatorStore
-            if let existing = try? store.readJSON(projectID: projectID, path: "timeline.json", as: VideoTimeline.self) {
-                timeline = existing
+            let files = try store.listFiles(projectID: projectID)
+            if files.contains("timeline.json") {
+                timeline = try store.readJSON(projectID: projectID, path: "timeline.json", as: VideoTimeline.self)
             }
-            subtitlesText = (try? store.readText(projectID: projectID, path: "subtitles.srt")) ?? ""
+            if files.contains("subtitles.srt") {
+                subtitlesText = try store.readText(projectID: projectID, path: "subtitles.srt")
+            }
+            projectLoaded = true
             errorText = nil
         } catch {
-            errorText = "Не удалось загрузить проект: \(error)"
+            projectLoaded = false
+            errorText = "Не удалось загрузить проект; изменения заблокированы: \(error)"
         }
     }
 
@@ -363,6 +398,61 @@ struct VideoProjectDetailView: View {
             try app.platform.creatorStore.saveJSON(projectID: projectID, path: "timeline.json", value: timeline)
         } catch {
             errorText = "Не удалось сохранить таймлайн: \(error)"
+        }
+    }
+
+    private func importVideo(_ url: URL) {
+        busy = true
+        Task {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() }; busy = false }
+            do {
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                guard let size, size > 0, size <= 100 * 1024 * 1024 else {
+                    throw VideoFileRenderer.RenderError.unsupported("Размер файла должен быть известен и не превышать 100 МБ.")
+                }
+                let asset = AVURLAsset(url: url)
+                let duration = try await asset.load(.duration).seconds
+                let videoTracks = try await asset.loadTracks(withMediaType: .video)
+                guard duration.isFinite, duration > 0, !videoTracks.isEmpty else {
+                    throw VideoFileRenderer.RenderError.unsupported("Файл не содержит пригодное видео.")
+                }
+                let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+                let hasAudio = !audioTracks.isEmpty
+                let data = try Data(contentsOf: url, options: .mappedIfSafe)
+                guard data.count <= 100 * 1024 * 1024 else {
+                    throw VideoFileRenderer.RenderError.unsupported("Файл превышает 100 МБ.")
+                }
+                let id = "clip-\(UUID().uuidString)"
+                try app.platform.creatorStore.saveFile(projectID: projectID, path: "media/\(id).source", content: data)
+                let clip = VideoClip(id: id, name: url.lastPathComponent, duration: duration, hasAudio: hasAudio)
+                var updated = timeline
+                updated.clips.append(clip)
+                updated.segments.append(TimelineSegment(clipID: id, startInClip: 0, endInClip: duration))
+                try app.platform.creatorStore.saveJSON(projectID: projectID, path: "timeline.json", value: updated)
+                timeline = updated
+                statusText = "Видео импортировано: \(clip.name)."
+                errorText = nil
+            } catch {
+                errorText = "Импорт не удался: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func renderVideo() {
+        busy = true
+        errorText = nil
+        let current = timeline
+        let subtitles = subtitlesText
+        Task {
+            do {
+                renderedURL = try await VideoFileRenderer.render(timeline: current, subtitles: subtitles,
+                    store: app.platform.creatorStore, projectID: projectID)
+                statusText = "Видео собрано. Нажмите «Поделиться видео MP4»."
+            } catch {
+                errorText = error.localizedDescription
+            }
+            busy = false
         }
     }
 
@@ -466,7 +556,7 @@ struct VideoProjectDetailView: View {
                 encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
                 let data = try encoder.encode(manifest)
                 exportURL = exportToTemp(data, name: "\(title)-manifest.json")
-                statusText = "Манифест экспортирован (\(data.count) байт). Рендер видео в приложении пока не реализован."
+                statusText = "Манифест экспортирован (\(data.count) байт)."
             } catch {
                 errorText = "Экспорт не удался: \(error)"
             }
