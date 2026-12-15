@@ -6,13 +6,13 @@ final class ModelRouterTests: XCTestCase {
     private var suiteName: String!
     private var router: ModelRouter!
 
-    override func setUpWithError() {
+    override func setUpWithError() throws {
         suiteName = "vision-tests-\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suiteName)
         router = ModelRouter(keychain: KeychainStore(service: suiteName), settings: SettingsStore(defaults: defaults))
     }
 
-    override func tearDownWithError() {
+    override func tearDownWithError() throws {
         defaults.removePersistentDomain(forName: suiteName)
         defaults = nil
         router = nil
