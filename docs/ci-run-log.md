@@ -69,3 +69,4 @@ Linux-джобы зелёные в каждом ране. Худшие поте�
 - 49389170569 (ac8e822): Linux job success; macOS job queued при последнем наблюдении. Финальный результат неизвестен; сборка iOS не подтверждена.
 - Исправлены установка DEVELOPER_DIR и аргумент -resultBundlePath в workflow. Данные правки и последующие UI-правки не входят в ран ac8e822.
 - Новые эксперименты с пулами не проводятся. Автоматические повторы ограничены существующими правилами. Коммит отчёта пропускает push-CI, чтобы не создавать второй macOS-джоб одновременно.
+- 49467403395 (7a7056d), workflow_dispatch: macOS-раннер получен, Xcode 27.1 выполнил сборку симулятора; BUILD FAILED: SettingsStore let/mutating setter, отсутствующий import VisionCore в TextToSpeechController, неверное присваивание ConversationRepository. Linux job success. Журнал сохранён артефактом build-and-test-results. Ошибки исправлены в следующем коммите; необходим повтор настоящей iOS-сборки.

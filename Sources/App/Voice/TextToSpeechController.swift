@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import AVFoundation
+import VisionCore
 
 /// Озвучка ответов ассистента (AVSpeechSynthesizer).
 /// Класс обычный (не @MainActor) — так требует AVSpeechSynthesizerDelegate;

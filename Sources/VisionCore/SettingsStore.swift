@@ -26,7 +26,7 @@ public struct SettingsStore: @unchecked Sendable {
             let value = defaults.double(forKey: Keys.voiceRate)
             return value == 0 ? 0.5 : value
         }
-        set { defaults.set(newValue, forKey: Keys.voiceRate) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.voiceRate) }
     }
 
     /// Автоматическое извлечение долговровременных фактов после сообщений пользователя.
@@ -36,19 +36,19 @@ public struct SettingsStore: @unchecked Sendable {
             if defaults.object(forKey: Keys.autoExtractMemory) == nil { return true }
             return defaults.bool(forKey: Keys.autoExtractMemory)
         }
-        set { defaults.set(newValue, forKey: Keys.autoExtractMemory) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.autoExtractMemory) }
     }
 
     /// Озвучивать ответы ассистента (AVSpeechSynthesizer). Выключено по умолчанию.
     public var speakReplies: Bool {
         get { defaults.bool(forKey: Keys.speakReplies) }
-        set { defaults.set(newValue, forKey: Keys.speakReplies) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.speakReplies) }
     }
 
     /// Активный драйвер по умолчанию — локальная модель Apple (бесплатно и приватно).
     public var selectedDriverID: String {
         get { defaults.string(forKey: Keys.selectedDriver) ?? ProviderCatalog.onDeviceDriverID }
-        set { defaults.set(newValue, forKey: Keys.selectedDriver) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.selectedDriver) }
     }
 
     /// Пользовательское имя модели для провайдера (иначе — дефолт из каталога).
@@ -72,17 +72,17 @@ public struct SettingsStore: @unchecked Sendable {
     /// Base-URL «Своего сервера» (например, https://мой-сервер/v1 или Ollama-прокси).
     public var customBaseURL: String {
         get { defaults.string(forKey: Keys.customBaseURL) ?? "" }
-        set { defaults.set(newValue, forKey: Keys.customBaseURL) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.customBaseURL) }
     }
 
     public var customModel: String {
         get { defaults.string(forKey: Keys.customModel) ?? "" }
-        set { defaults.set(newValue, forKey: Keys.customModel) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.customModel) }
     }
 
     /// Счётчик запусков (диагностика, будущие напоминания).
     public var launchCount: Int {
         get { defaults.integer(forKey: Keys.launchCount) }
-        set { defaults.set(newValue, forKey: Keys.launchCount) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.launchCount) }
     }
 }

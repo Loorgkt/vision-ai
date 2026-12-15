@@ -41,7 +41,7 @@ final class ChatViewModel {
     ) {
         self.router = router
         self.settings = settings
-        self.conversations = conversations
+        self.repo = conversations
         self.memory = memory
         self.tts = tts
         self.selectedDriverID = settings.selectedDriverID
