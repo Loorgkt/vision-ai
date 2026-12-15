@@ -1,5 +1,6 @@
 from playwright.sync_api import sync_playwright
 import json
+import zipfile
 
 with sync_playwright() as p:
  b=p.chromium.launch(executable_path='/opt/playwright/browsers/chromium-1247/chrome-linux64/chrome',args=['--no-sandbox'])
@@ -19,8 +20,11 @@ with sync_playwright() as p:
  page.reload(wait_until='networkidle');page.locator('[data-view=developer]').click();assert page.locator('#projectTitle').inner_text()=='Мой проект';assert 'src/app.js' in page.locator('#fileList').inner_text()
  bad={'format':'vision-web-project','version':1,'project':{'name':'bad','kind':'web','files':[{'path':'../escape','content':'bad'}]}}
  page.locator('#projectImport').set_input_files({'name':'bad.json','mimeType':'application/json','buffer':json.dumps(bad).encode()});page.wait_for_timeout(100);assert 'недопустимый путь' in page.locator('#devError').inner_text().lower();assert page.locator('#projectTitle').inner_text()=='Мой проект'
- good={'format':'vision-web-project','version':1,'project':{'name':'Резервная копия','kind':'web','files':[{'path':'readme.txt','content':'тест'}]}}
+ good={'format':'vision-web-project','version':1,'project':{'name':'Резервная копия','kind':'web','files':[{'path':'readme.txt','content':'тест'}, {'path':'папка/файл.txt','content':'Привет'}]}}
  page.locator('#projectImport').set_input_files({'name':'good.json','mimeType':'application/json','buffer':json.dumps(good,ensure_ascii=False).encode()});page.get_by_text('Проект импортирован.').wait_for();assert page.locator('#projectTitle').inner_text()=='Резервная копия'
+ with page.expect_download() as downloaded: page.locator('#projectZip').click()
+ with zipfile.ZipFile(downloaded.value.path()) as archive:
+  assert archive.namelist()==['readme.txt','папка/файл.txt'];assert archive.read('readme.txt').decode()=='тест';assert archive.read('папка/файл.txt').decode()=='Привет';assert archive.testzip() is None
  page.unroute('https://api.example.test/**');page.route('https://api.example.test/**',lambda route:route.fulfill(status=200,content_type='application/json',body=json.dumps({'choices':[{'message':{'content':json.dumps({'summary':'bad','files':[{'path':'../../evil','content':'<script>alert(1)</script>'}]})}}]})))
  page.locator('#devPrompt').fill('Принять вредный ответ');page.locator('#devGenerate').click();page.get_by_text('Не удалось подготовить изменения:',exact=False).wait_for();assert page.locator('#proposal').is_hidden();assert 'readme.txt' in page.locator('#fileList').inner_text();assert not errors,errors
  print('PASS: project/files, path traversal rejection, mock model proposal, explicit apply, persistence, ephemeral API key')

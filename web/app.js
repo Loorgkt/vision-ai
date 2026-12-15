@@ -19,6 +19,7 @@ function render(){
  const list=$('conversationList'); list.replaceChildren(); $('chatCount').textContent=String(state.conversations.length);
  for(const c of state.conversations){ const b=el('button',c.title); b.type='button'; b.className=c.id===state.current?'selected':''; b.addEventListener('click',()=>{if(controller)return;state.current=c.id;persist();render();});list.append(b); }
  const box=$('messages'); box.replaceChildren(); const chat=current();
+ $('conversationActions').hidden=!chat; $('conversationTitle').textContent=chat?.title || '';
  if(!chat || !chat.messages.length){ const empty=el('div',undefined,'empty'), orb=el('div','✧','orb'); empty.append(orb,el('h2','Начните с идеи'),el('p','Спросите о чём угодно или опишите задачу, над которой хотите поработать.'));box.append(empty); }
  else for(const m of chat.messages){const item=el('div',undefined,`message ${m.role}`);item.append(el('span',m.role==='user'?'Вы':'VISION AI','role'),document.createTextNode(m.content));box.append(item);} box.scrollTop=box.scrollHeight;
  $('modelStatus').textContent=state.settings.model ? `Модель: ${state.settings.model}` : 'Подключите модель в настройках'; document.querySelector('.statusdot').classList.toggle('ready',!!state.settings.model && !!state.settings.url);
@@ -62,22 +63,37 @@ $('removeKey').addEventListener('click',()=>{
 $('apiUrl').value=state.settings.url;$('apiModel').value=state.settings.model;$('speak').checked=!!state.settings.speak;updateKeyStatus();
 $('speak').addEventListener('change',e=>{state.settings.speak=e.target.checked;persist();});
 $('memoryForm').addEventListener('submit',e=>{e.preventDefault();const v=$('memoryInput').value.trim();if(!v)return;state.memory.push(v);$('memoryInput').value='';persist();render();});
-$('newChat').addEventListener('click',()=>{if(!controller)createChat();});
+$('newChat').addEventListener('click',()=>{
+ if(controller)return;
+ if($('prompt').value.trim() && !confirm('Начать новый чат? Несохранённый текст сообщения будет удалён.'))return;
+ $('prompt').value='';$('chatError').hidden=true;createChat();$('prompt').focus();
+});
+$('renameChat').addEventListener('click',()=>{
+ const chat=current();if(!chat||controller)return;
+ const value=prompt('Новое название чата:',chat.title);
+ if(value===null)return;const trimmed=value.trim();if(!trimmed){alert('Название не может быть пустым.');return;}
+ chat.title=trimmed.slice(0,100);persist();render();
+});
+$('deleteChat').addEventListener('click',()=>{
+ const chat=current();if(!chat||controller||!confirm(`Удалить чат «${chat.title}»? Это действие нельзя отменить.`))return;
+ state.conversations=state.conversations.filter(c=>c.id!==chat.id);state.current=state.conversations[0]?.id || null;
+ $('chatError').hidden=true;persist();render();
+});
 $('stop').addEventListener('click',()=>controller?.abort());
-function setBusy(b){$('send').disabled=b;$('stop').hidden=!b;$('prompt').disabled=b;}
+function setBusy(b){$('send').disabled=b;$('stop').hidden=!b;$('prompt').disabled=b;$('newChat').disabled=b;$('renameChat').disabled=b;$('deleteChat').disabled=b;}
 $('chatForm').addEventListener('submit',async e=>{
  e.preventDefault(); const text=$('prompt').value.trim();if(!text || controller)return;
  let url;try{url=endpoint(state.settings.url);if(!state.settings.model)throw new Error('Укажите модель в настройках.');}catch(err){$('chatError').textContent='Сначала настройте HTTPS-сервер и модель.';$('chatError').hidden=false;return;}
- const chat=current() || createChat();chat.messages.push({role:'user',content:text});if(chat.messages.filter(x=>x.role==='user').length===1)chat.title=text.slice(0,40);$('prompt').value='';$('chatError').hidden=true;persist();render();
+ const chat=current() || createChat();chat.messages.push({role:'user',content:text});if(chat.title==='Новый диалог' && chat.messages.filter(x=>x.role==='user').length===1)chat.title=text.slice(0,40);$('prompt').value='';$('chatError').hidden=true;persist();render();
  const messages=[];if(state.memory.length)messages.push({role:'system',content:'Контекст, сохранённый пользователем:\n'+state.memory.map(x=>'- '+x).join('\n')});messages.push(...chat.messages.map(({role,content})=>({role,content})));
- controller=new AbortController();setBusy(true);let answer='';
+ controller=new AbortController();setBusy(true);let answer='',lastSave=Date.now();
  try{
   const headers={'Content-Type':'application/json'};if(secret)headers.Authorization=`Bearer ${secret}`;
   const response=await fetch(url,{method:'POST',headers,body:JSON.stringify({model:state.settings.model,messages,stream:true}),signal:controller.signal});
   if(!response.ok){if(response.status===401)throw new Error('Ошибка 401: проверьте API-ключ в настройках; возможно, он не введён или недействителен.');const body=await response.text();throw new Error(`Ошибка сервера ${response.status}: ${body.slice(0,300)}`);}
   if(!response.body)throw new Error('Поток ответа недоступен в браузере.');
   const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';let inserted=false;
-  const onEvent=(event)=>{for(const line of event.split('\n')){if(!line.startsWith('data:'))continue;const raw=line.slice(5).trim();if(!raw || raw==='[DONE]')continue;let data;try{data=JSON.parse(raw);}catch(_){throw new Error('Сервер вернул некорректный поток ответа.');}if(data.error)throw new Error(data.error.message || 'Ошибка модели');const delta=data.choices?.[0]?.delta?.content;if(typeof delta==='string'){answer+=delta;if(!inserted){chat.messages.push({role:'assistant',content:''});inserted=true;}chat.messages[chat.messages.length-1].content=answer;render();}}};
+  const onEvent=(event)=>{for(const line of event.split('\n')){if(!line.startsWith('data:'))continue;const raw=line.slice(5).trim();if(!raw || raw==='[DONE]')continue;let data;try{data=JSON.parse(raw);}catch(_){throw new Error('Сервер вернул некорректный поток ответа.');}if(data.error)throw new Error(data.error.message || 'Ошибка модели');const delta=data.choices?.[0]?.delta?.content;if(typeof delta==='string'){answer+=delta;if(!inserted){chat.messages.push({role:'assistant',content:''});inserted=true;}chat.messages[chat.messages.length-1].content=answer;if(Date.now()-lastSave>=1000){persist();lastSave=Date.now();}render();}}};
   while(true){const {done,value}=await reader.read();if(done)break;buffer+=decoder.decode(value,{stream:true});buffer=buffer.replace(/\r\n/g,'\n');let index;while((index=buffer.indexOf('\n\n'))>=0){onEvent(buffer.slice(0,index));buffer=buffer.slice(index+2);}}
   buffer+=decoder.decode();if(buffer.trim())onEvent(buffer);if(!answer.trim())throw new Error('Модель вернула пустой ответ.');persist();
   if(state.settings.speak && 'speechSynthesis' in window){speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(answer.slice(0,4000)));}
@@ -87,5 +103,6 @@ const SpeechRecognition=window.SpeechRecognition || window.webkitSpeechRecogniti
 $('voice').addEventListener('click',()=>{if(!SpeechRecognition){alert('Голосовой ввод не поддерживается этим браузером. Попробуйте диктовку на клавиатуре iPhone.');return;}try{const recognition=new SpeechRecognition();recognition.lang=navigator.language || 'ru-RU';recognition.onresult=e=>{$('prompt').value += e.results[0][0].transcript;};recognition.onerror=e=>{$('chatError').textContent=`Ошибка микрофона: ${e.error}`;$('chatError').hidden=false;};recognition.start();}catch(err){alert('Не удалось запустить голосовой ввод: '+err.message);}});
 $('exportData').addEventListener('click',()=>{const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='vision-ai-data.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 $('clearData').addEventListener('click',()=>{if(controller){alert('Сначала остановите генерацию.');return;}if(!confirm('Удалить диалоги, память и настройки на этом устройстве? Это нельзя отменить.'))return;try{localStorage.removeItem(SECRET_STORE);localStorage.removeItem(STORE);}catch(_){alert('Не удалось полностью удалить данные из хранилища браузера.');return;}state=initial();secret='';secretEndpoint='';rememberedKey=false; $('apiUrl').value='';$('apiModel').value='';$('speak').checked=false;updateKeyStatus();render();});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden' && controller)persist();});
 render();
 if('serviceWorker' in navigator && location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
