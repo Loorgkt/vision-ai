@@ -1,8 +1,9 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const STORE = 'vision.web.v1';
+const SECRET_STORE = 'vision.web.apiKey.v1';
 const initial = () => ({conversations: [], current: null, memory: [], projects: [], currentProject: null, settings: {url:'', model:'', speak:false}});
-let state = initial(), secret = '', controller = null;
+let state = initial(), secret = '', secretEndpoint = '', rememberedKey = false, controller = null;
 try { const saved = JSON.parse(localStorage.getItem(STORE) || 'null'); if(saved && Array.isArray(saved.conversations) && Array.isArray(saved.memory)) state = {...initial(), ...saved, settings:{...initial().settings, ...saved.settings}}; } catch (_) { showStorageWarning(); }
 function showStorageWarning(){ setTimeout(()=>{ $('chatError').hidden=false; $('chatError').textContent='Локальное хранилище недоступно или повреждено. Не очищайте данные сайта без резервной копии.'; },0); }
 function persist(){ try { localStorage.setItem(STORE, JSON.stringify(state)); return true; } catch (_) { showStorageWarning(); return false; } }
@@ -24,8 +25,41 @@ function render(){
  const memory=$('memoryList');memory.replaceChildren();state.memory.forEach((value,i)=>{let li=el('li'),label=el('span',value),del=el('button','Удалить');del.type='button';del.onclick=()=>{state.memory.splice(i,1);persist();render();};li.append(label,del);memory.append(li);});
 }
 function endpoint(base){const url=new URL(base);if(url.protocol!=='https:' || url.username || url.password || url.search || url.hash)throw new Error('Нужен HTTPS URL без имени пользователя, пароля и параметров.');url.pathname=url.pathname.replace(/\/+$/,'')+'/chat/completions';return url.toString();}
-$('settingsForm').addEventListener('submit',e=>{e.preventDefault();try{endpoint($('apiUrl').value.trim());const model=$('apiModel').value.trim();if(!model)throw new Error('Укажите имя модели.');state.settings.url=$('apiUrl').value.trim();state.settings.model=model;secret=$('apiKey').value;persist();render();$('chatError').hidden=true;view('chat');}catch(err){alert(err.message);}});
-$('apiUrl').value=state.settings.url;$('apiModel').value=state.settings.model;$('speak').checked=!!state.settings.speak;
+// Saved keys are explicit opt-in, stored separately from exported user data.
+try {
+ const savedKey=JSON.parse(localStorage.getItem(SECRET_STORE) || 'null');
+ if(savedKey && typeof savedKey.key==='string' && savedKey.key && typeof savedKey.endpoint==='string' && state.settings.url && endpoint(state.settings.url)===savedKey.endpoint){secret=savedKey.key;secretEndpoint=savedKey.endpoint;rememberedKey=true;}
+} catch (_) { showStorageWarning(); }
+function updateKeyStatus(){
+ $('rememberKey').checked=rememberedKey;
+ $('apiKey').value='';
+ $('apiKey').placeholder=secret ? 'Ключ установлен; введите новый для замены' : 'Введите ключ';
+ $('keyStatus').textContent=rememberedKey ? 'Ключ сохранён на этом устройстве для указанного сервера.' : (secret ? 'Ключ действует только в этой сессии.' : 'Ключ не сохранён.');
+}
+$('settingsForm').addEventListener('submit',e=>{
+ e.preventDefault();
+ try{
+  const base=$('apiUrl').value.trim(), target=endpoint(base), model=$('apiModel').value.trim();
+  if(!model)throw new Error('Укажите имя модели.');
+  const typed=$('apiKey').value.trim();
+  // Never send a remembered credential to a different server automatically.
+  const nextSecret=typed || (secretEndpoint===target ? secret : '');
+  const remember=$('rememberKey').checked && !!nextSecret;
+  try {
+   if(remember) localStorage.setItem(SECRET_STORE,JSON.stringify({endpoint:target,key:nextSecret}));
+   else localStorage.removeItem(SECRET_STORE);
+  } catch (_) { throw new Error('Не удалось изменить сохранение ключа. Проверьте доступность хранилища браузера.'); }
+  secret=nextSecret; secretEndpoint=nextSecret ? target : ''; rememberedKey=remember;
+  state.settings.url=base;state.settings.model=model;
+  if(!persist())throw new Error('Не удалось сохранить настройки. Проверьте хранилище браузера.');
+  updateKeyStatus();render();$('chatError').hidden=true;view('chat');
+ }catch(err){alert(err.message);}
+});
+$('removeKey').addEventListener('click',()=>{
+ try{localStorage.removeItem(SECRET_STORE);}catch(_){alert('Не удалось удалить ключ из хранилища браузера.');return;}
+ secret='';secretEndpoint='';rememberedKey=false;updateKeyStatus();
+});
+$('apiUrl').value=state.settings.url;$('apiModel').value=state.settings.model;$('speak').checked=!!state.settings.speak;updateKeyStatus();
 $('speak').addEventListener('change',e=>{state.settings.speak=e.target.checked;persist();});
 $('memoryForm').addEventListener('submit',e=>{e.preventDefault();const v=$('memoryInput').value.trim();if(!v)return;state.memory.push(v);$('memoryInput').value='';persist();render();});
 $('newChat').addEventListener('click',()=>{if(!controller)createChat();});
@@ -40,7 +74,7 @@ $('chatForm').addEventListener('submit',async e=>{
  try{
   const headers={'Content-Type':'application/json'};if(secret)headers.Authorization=`Bearer ${secret}`;
   const response=await fetch(url,{method:'POST',headers,body:JSON.stringify({model:state.settings.model,messages,stream:true}),signal:controller.signal});
-  if(!response.ok){const body=await response.text();throw new Error(`Ошибка сервера ${response.status}: ${body.slice(0,300)}`);}
+  if(!response.ok){if(response.status===401)throw new Error('Ошибка 401: проверьте API-ключ в настройках; возможно, он не введён или недействителен.');const body=await response.text();throw new Error(`Ошибка сервера ${response.status}: ${body.slice(0,300)}`);}
   if(!response.body)throw new Error('Поток ответа недоступен в браузере.');
   const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';let inserted=false;
   const onEvent=(event)=>{for(const line of event.split('\n')){if(!line.startsWith('data:'))continue;const raw=line.slice(5).trim();if(!raw || raw==='[DONE]')continue;let data;try{data=JSON.parse(raw);}catch(_){throw new Error('Сервер вернул некорректный поток ответа.');}if(data.error)throw new Error(data.error.message || 'Ошибка модели');const delta=data.choices?.[0]?.delta?.content;if(typeof delta==='string'){answer+=delta;if(!inserted){chat.messages.push({role:'assistant',content:''});inserted=true;}chat.messages[chat.messages.length-1].content=answer;render();}}};
@@ -52,6 +86,6 @@ $('chatForm').addEventListener('submit',async e=>{
 const SpeechRecognition=window.SpeechRecognition || window.webkitSpeechRecognition;
 $('voice').addEventListener('click',()=>{if(!SpeechRecognition){alert('Голосовой ввод не поддерживается этим браузером. Попробуйте диктовку на клавиатуре iPhone.');return;}try{const recognition=new SpeechRecognition();recognition.lang=navigator.language || 'ru-RU';recognition.onresult=e=>{$('prompt').value += e.results[0][0].transcript;};recognition.onerror=e=>{$('chatError').textContent=`Ошибка микрофона: ${e.error}`;$('chatError').hidden=false;};recognition.start();}catch(err){alert('Не удалось запустить голосовой ввод: '+err.message);}});
 $('exportData').addEventListener('click',()=>{const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='vision-ai-data.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
-$('clearData').addEventListener('click',()=>{if(controller){alert('Сначала остановите генерацию.');return;}if(!confirm('Удалить диалоги, память и настройки на этом устройстве? Это нельзя отменить.'))return;state=initial();secret='';try{localStorage.removeItem(STORE);}catch(_){showStorageWarning();} $('apiUrl').value='';$('apiModel').value='';$('apiKey').value='';$('speak').checked=false;render();});
+$('clearData').addEventListener('click',()=>{if(controller){alert('Сначала остановите генерацию.');return;}if(!confirm('Удалить диалоги, память и настройки на этом устройстве? Это нельзя отменить.'))return;try{localStorage.removeItem(SECRET_STORE);localStorage.removeItem(STORE);}catch(_){alert('Не удалось полностью удалить данные из хранилища браузера.');return;}state=initial();secret='';secretEndpoint='';rememberedKey=false; $('apiUrl').value='';$('apiModel').value='';$('speak').checked=false;updateKeyStatus();render();});
 render();
 if('serviceWorker' in navigator && location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
