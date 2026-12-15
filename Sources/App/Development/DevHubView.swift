@@ -270,6 +270,20 @@ struct DevProjectDetailView: View {
             }
             .disabled(busy)
 
+            Button {
+                do {
+                    _ = try app.platform.submitCheck(projectID: projectID)
+                    app.platform.start()
+                    statusText = "Проверка добавлена в очередь. Результат — на вкладке «Очередь»."
+                    errorText = nil
+                } catch {
+                    errorText = "Не удалось добавить проверку в очередь: \(error)"
+                }
+            } label: {
+                Label("Добавить проверку в очередь", systemImage: "text.badge.plus")
+            }
+            .disabled(busy)
+
             TextField("Задача для модели (например: добавь страницу «О нас»)", text: $instruction, axis: .vertical)
                 .lineLimit(2...4)
             Button {
@@ -508,7 +522,7 @@ struct QueueContentView: View {
         List {
             if tasks.isEmpty {
                 Section {
-                    Text("Очередь пуста. Действия на экране проекта сейчас выполняются напрямую и в очередь не добавляются.")
+                    Text("Очередь пуста. Проверку проекта можно добавить в очередь из раздела разработки.")
                         .font(.footnote)
                         .foregroundStyle(DesignSystem.textSecondary)
                 }

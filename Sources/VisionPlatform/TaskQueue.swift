@@ -232,8 +232,8 @@ public final class TaskQueue: @unchecked Sendable {
             lock.unlock()
             return
         }
-        lock.unlock()
         pump = Task { await self.pumpLoop() }
+        lock.unlock()
     }
 
     private func pumpLoop() async {
@@ -295,10 +295,11 @@ public final class TaskQueue: @unchecked Sendable {
         }
         tasks[i].progress = min(1, max(0, progress))
         tasks[i].progressMessage = message
-        let persist = tasks[i].progress.truncatingRemainder(dividingBy: 0.25) == 0
+        let actualProgress = tasks[i].progress
+        let persist = actualProgress.truncatingRemainder(dividingBy: 0.25) == 0
         if persist { persistLocked() }
         lock.unlock()
-        emit(.progress(taskID: taskID, progress: tasks[i].progress, message: message))
+        emit(.progress(taskID: taskID, progress: actualProgress, message: message))
     }
 
     private func finish(taskID: String, state: QueuedTask.State, error: String?) {
