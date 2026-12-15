@@ -20,6 +20,23 @@ final class TaskQueueTests: XCTestCase {
 
     private var stateFile: URL { dir.appendingPathComponent("queue.json") }
 
+    func testCorruptStateIsNotOverwritten() throws {
+        let original = Data("{broken".utf8)
+        try original.write(to: stateFile)
+        let queue = TaskQueue(fileURL: stateFile) { _, _ in }
+        XCTAssertThrowsError(try queue.submit(kind: .custom, title: "test"))
+        XCTAssertEqual(try Data(contentsOf: stateFile), original)
+        XCTAssertTrue(queue.snapshot().isEmpty)
+    }
+
+    func testFailedWriteDoesNotAcceptTask() throws {
+        let blocker = dir.appendingPathComponent("not-directory")
+        try Data("file".utf8).write(to: blocker)
+        let queue = TaskQueue(fileURL: blocker.appendingPathComponent("queue.json")) { _, _ in }
+        XCTAssertThrowsError(try queue.submit(kind: .custom, title: "test"))
+        XCTAssertTrue(queue.snapshot().isEmpty)
+    }
+
     func testSubmitRunDone() async throws {
         let ran = expectation(description: "задача выполнена")
         let queue = TaskQueue(fileURL: stateFile) { task, progress in

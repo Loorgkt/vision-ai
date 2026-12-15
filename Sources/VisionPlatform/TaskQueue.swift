@@ -68,12 +68,14 @@ public enum TaskQueueError: Error, Equatable, CustomStringConvertible {
     case notRunning
     case taskNotFound(String)
     case payloadEncoding(String)
+    case persistenceFailure(String)
 
     public var description: String {
         switch self {
         case .notRunning: return "Очередь не запущена"
         case .taskNotFound(let id): return "Задача не найдена: \(id)"
         case .payloadEncoding(let m): return "Не удалось кодировать payload: \(m)"
+        case .persistenceFailure(let m): return "Ошибка хранения очереди: \(m)"
         }
     }
 }
@@ -91,6 +93,7 @@ public final class TaskQueue: @unchecked Sendable {
     private let handler: TaskHandler
     private let lock = NSLock()
     private var tasks: [QueuedTask] = []
+    private var loadFailure: String?
     private var continuations: [UUID: AsyncStream<TaskQueueEvent>.Continuation] = [:]
     /// Событие восстановления, если подписчик подключился ПОСЛЕ init.
     private var resumeEventToReplay: Int?
@@ -132,8 +135,18 @@ public final class TaskQueue: @unchecked Sendable {
         let task = QueuedTask(
             kind: kind, title: title, payloadJSON: payloadJSON, maxAttempts: maxAttempts
         )
+        if let loadFailure {
+            lock.unlock()
+            throw TaskQueueError.persistenceFailure(loadFailure)
+        }
         tasks.append(task)
-        persistLocked()
+        do {
+            try writeStateLocked()
+        } catch {
+            tasks.removeLast()
+            lock.unlock()
+            throw TaskQueueError.persistenceFailure("\(error)")
+        }
         lock.unlock()
         emit(.added(task))
         return task
@@ -338,24 +351,28 @@ public final class TaskQueue: @unchecked Sendable {
     }
 
     private func loadOrInit() {
-        guard let data = try? Data(contentsOf: fileURL),
-              let loaded = try? decoder.decode([QueuedTask].self, from: data) else {
-            tasks = []
-            return
+        guard fileManager.fileExists(atPath: fileURL.path) else { return }
+        do {
+            tasks = try decoder.decode([QueuedTask].self, from: Data(contentsOf: fileURL))
+        } catch {
+            // Не перезаписывать повреждённый или недоступный файл пустой очередью.
+            loadFailure = "Не удалось прочитать сохранённую очередь; файл не изменён: \(error)"
         }
-        tasks = loaded
     }
 
     private func persistLocked() {
         do {
-            try fileManager.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            try encoder.encode(tasks).write(to: fileURL, options: .atomic)
+            try writeStateLocked()
         } catch {
-            // Сохранение критично для восстановления — но не роняем очередь.
             NSLog("TaskQueue: не удалось сохранить состояние: \(error)")
         }
+    }
+
+    private func writeStateLocked() throws {
+        try fileManager.createDirectory(
+            at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try encoder.encode(tasks).write(to: fileURL, options: .atomic)
     }
 
     private func emit(_ event: TaskQueueEvent) {
