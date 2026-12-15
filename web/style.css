@@ -15,3 +15,5 @@
 .plan-steps{padding-left:24px;color:#d9e3f8}.plan-steps li{padding:10px 0;border-bottom:1px solid #29364c;line-height:1.5;overflow-wrap:anywhere}.plan-steps li p{color:#9daac1;font-size:12px;margin:4px 0}.plan-steps button{padding:8px 12px;font-size:12px}.plan-steps .done{color:#80d9bf}
 
 .review-panel{border:1px solid #34425d;border-radius:12px;padding:14px;margin:14px 0}.review-panel h3{margin:0}.review-panel .proposal-preview{max-height:260px}
+
+.auto-review{gap:16px;padding:13px;border:1px solid #354561;border-radius:12px;color:#d1dbed;font-size:13px}.auto-review input{flex-shrink:0}

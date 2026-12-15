@@ -13,7 +13,7 @@ with sync_playwright() as p:
         route.fulfill(status=200,content_type='text/event-stream',body='data: {"choices":[{"delta":{"content":"Ответ"}}]}\n\ndata: [DONE]\n\n')
     page.route('https://api.example.test/**',mock)
     page.locator('#prompt').fill('Первый разговор');page.locator('#send').click();page.locator('#messages .message.assistant').wait_for()
-    page.get_by_role('button',name='Новый чат').click();assert page.get_by_text('Начните с идеи').is_visible();page.locator('#prompt').fill('Второй разговор');page.locator('#send').click();page.locator('#messages .message.assistant').wait_for();assert [m['content'] for m in requests[1]]==['Второй разговор']
+    page.get_by_role('button',name='Новый чат').click();assert page.get_by_text('Начните с идеи').is_visible();page.locator('#prompt').fill('Второй разговор');page.locator('#send').click();page.locator('#messages .message.assistant').wait_for();assert [m['content'] for m in requests[1] if m['role']=='user']==['Второй разговор'];assert 'Первый разговор' in requests[1][0]['content']
     assert page.locator('#conversationList button').count()==2
     page.locator('#conversationList button',has_text='Первый разговор').click();assert 'Первый разговор' in page.locator('#messages').inner_text();assert 'Второй разговор' not in page.locator('#messages').inner_text()
     page.on('dialog',lambda d:d.accept('Важный чат') if d.type=='prompt' else d.accept())

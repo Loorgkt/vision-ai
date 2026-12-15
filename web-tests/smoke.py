@@ -8,10 +8,7 @@ with sync_playwright() as p:
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.goto('http://127.0.0.1:8765/',wait_until='networkidle')
     assert page.locator('h1:visible').inner_text() == 'Добро пожаловать в VISION'
-    page.locator('[data-view=memory]').click()
-    page.locator('#memoryInput').fill('Отвечай по-русски')
-    page.get_by_role('button',name='Добавить',exact=True).click()
-    assert page.locator('#memoryList').inner_text().find('Отвечай по-русски') >= 0
+    assert page.locator('[data-view=memory]').count() == 0
     page.locator('[data-view=settings]').click()
     page.locator('#apiUrl').fill('https://api.example.test/v1')
     page.locator('#apiModel').fill('test-model')
@@ -21,7 +18,6 @@ with sync_playwright() as p:
         request=route.request
         assert request.url == 'https://api.example.test/v1/chat/completions'
         assert request.headers.get('authorization') == 'Bearer secret-test-only'
-        assert 'Отвечай по-русски' in request.post_data
         route.fulfill(status=200,content_type='text/event-stream',body='data: {"choices":[{"delta":{"content":"Привет"}}]}\n\ndata: {"choices":[{"delta":{"content":"!"}}]}\n\ndata: [DONE]\n\n')
     page.route('https://api.example.test/**',mock)
     page.locator('#prompt').fill('Проверка')
@@ -34,5 +30,5 @@ with sync_playwright() as p:
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
     assert not errors, errors
     page.screenshot(path='/home/user/vision-web-mobile.png',full_page=True)
-    print('PASS: mobile Chromium viewport, memory, settings, mocked streaming, persistence, key not stored, layout')
+    print('PASS: mobile Chromium viewport, settings, mocked streaming, persistence, key not stored, layout')
     browser.close()
