@@ -95,3 +95,8 @@ Linux-джобы зелёные в каждом ране. Худшие поте�
 
 ## AppStudio и ограниченный исполнитель (14 декабря, ночь)
 - `49799067870` | push CI | `f700500` | Linux «Ядро: swift test (Linux)» completed success (Swift + scripts/sse-smoke); macOS «Сборка и тесты» queued при наблюдении (известная задержка мощностей, авто-повторы включены, ручные не запускались). Локально перед push: 40 Python-тестов PASS + 1 SKIP; настоящий E2E моделью (создание→тесты→починка→запуск→roundtrip) в docs/studio-e2e-report.md.
+
+## Релизный этап M4–M8 (14 декабря, ночь)
+- `49820048855` | Deploy PWA | `3dd0189` | success: PWA с панелью креаторов опубликована; живой https://loorgkt.github.io/vision-ai/ проверен извне (панель и настройки backend присутствуют).
+- `49820048658` | push CI | `3dd0189` | Linux «Ядро: swift test (Linux)» completed success; macOS «Сборка и тесты» queued при наблюдении (известный дефицит мощностей, ручные повторы не запускались).
+- Локально перед push: 56 Python-тестов PASS + 1 SKIP, 16/16 браузерных Playwright PASS (включая creators UI), Swift Linux 223/223 PASS. Живой E2E с настоящей моделью (creators UI → HTTPS → backend → модель → «✓ unittest») — Scripts/m6_live_e2e.py. Итоговый аудит: docs/release-audit.md.
