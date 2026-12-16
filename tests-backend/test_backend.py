@@ -98,11 +98,11 @@ def test_real_http_api_auth_jobs_and_restart(tmp_path):
         proc = subprocess.Popen([sys.executable, str(FILE), '--data-dir', str(tmp_path), '--port', str(port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         assert 'listening' in proc.stdout.readline()
         return proc
-    def request(path, body=None, auth=True, idem=None):
+    def request(path, body=None, auth=True, idem=None, method=None):
         headers = {'Authorization': 'Bearer '+token} if auth else {}
         if idem: headers['Idempotency-Key'] = idem
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(f'http://127.0.0.1:{port}'+path, data=data, headers=headers)
+        req = urllib.request.Request(f'http://127.0.0.1:{port}'+path, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=5) as r: return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e: return e.code, json.loads(e.read())
@@ -123,6 +123,42 @@ def test_real_http_api_auth_jobs_and_restart(tmp_path):
         assert 'payload' not in job
         proc.kill();proc.wait(timeout=5)
         proc=start();assert request('/jobs/'+jid)[1]['state']=='done'
+        assert request('/jobs',auth=False)[0]==401
+        listing=request('/jobs')[1]['jobs'];assert listing[0]['id']==jid and 'payload' not in listing[0]
+        assert request('/jobs/'+jid,method='DELETE',auth=False)[0]==401
+        assert request('/jobs/'+jid,method='DELETE')[1]['deleted']
+        assert request('/jobs/'+jid)[0]==404
     finally:
         if proc.poll() is None: proc.terminate();proc.wait(timeout=5)
         proc.stdout.close();proc.stderr.close()
+
+
+def test_list_and_delete_expose_no_payload_and_reject_active(tmp_path):
+    store=backend.Store(tmp_path)
+    jid,_=store.submit({'files':[{'path':'data.json','content':'{"private":"value"}'}]})
+    listing=store.list_jobs()
+    assert len(listing)==1 and listing[0]['id']==jid
+    assert 'payload' not in listing[0] and 'result' not in listing[0]
+    assert store.delete(jid)=='active'
+    assert store.cancel(jid)['state']=='cancelled'
+    assert store.delete(jid)=='deleted' and store.get(jid) is None
+    assert store.delete(jid)=='not_found'
+    store.close()
+
+
+def test_unshare_network_does_not_make_filesystem_private(tmp_path):
+    import shutil
+    if not shutil.which('unshare'): pytest.skip('unshare unavailable')
+    probe=subprocess.run(['unshare','-Urn','true'],capture_output=True,timeout=5)
+    if probe.returncode: pytest.skip('user/network namespaces unavailable')
+    marker=tmp_path/'host-marker';marker.write_text('visible')
+    # This is a trusted, fixed probe. No project or generated code is run.
+    host_read=subprocess.run(['unshare','-Urnm',sys.executable,'-c',
+        'import sys; assert open(sys.argv[1]).read()=="visible"',str(marker)],capture_output=True,timeout=5)
+    assert host_read.returncode==0,host_read.stderr
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1',0));listener.listen();port=listener.getsockname()[1]
+        with socket.create_connection(('127.0.0.1',port),timeout=2): pass
+        attempt=subprocess.run(['unshare','-Urn',sys.executable,'-c',
+            'import socket,sys;s=socket.socket();s.settimeout(1);assert s.connect_ex(("127.0.0.1",int(sys.argv[1])))!=0',str(port)],capture_output=True,timeout=5)
+        assert attempt.returncode==0,attempt.stderr

@@ -23,3 +23,7 @@ secrets.env
 
 # Локальная очередь backend: проекты и токены никогда не коммитить
 vision-backend-data/
+
+# Python cache
+__pycache__/
+*.py[cod]

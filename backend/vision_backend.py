@@ -129,6 +129,22 @@ class Store:
         obj['cancel_requested'] = bool(obj['cancel_requested'])
         return obj
 
+    def list_jobs(self):
+        with self.connect() as db:
+            rows = db.execute("SELECT id,kind,state,attempts,created,updated,cancel_requested FROM jobs ORDER BY created DESC,id DESC LIMIT 100").fetchall()
+        return [{**dict(row), 'cancel_requested': bool(row['cancel_requested'])} for row in rows]
+
+    def delete(self, jobid):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT state FROM jobs WHERE id=?', (jobid,)).fetchone()
+            if not row:
+                return 'not_found'
+            if row['state'] not in TERMINAL:
+                return 'active'
+            db.execute('DELETE FROM jobs WHERE id=?', (jobid,))
+            return 'deleted'
+
     def cancel(self, jobid):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -194,10 +210,19 @@ def make_handler(store, token):
             if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
             path = urlsplit(self.path).path
             if path == '/health': return self.reply(200, {'status': 'ok', 'executor': 'disabled'})
+            if path == '/jobs': return self.reply(200, {'jobs': store.list_jobs()})
             m = re.fullmatch(r'/jobs/([0-9a-f]{32})', path)
             if not m: return self.reply(404, {'error': 'not found'})
             result = store.get(m.group(1))
             return self.reply(200, result) if result else self.reply(404, {'error': 'not found'})
+        def do_DELETE(self):
+            if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
+            m = re.fullmatch(r'/jobs/([0-9a-f]{32})', urlsplit(self.path).path)
+            if not m: return self.reply(404, {'error': 'not found'})
+            result = store.delete(m.group(1))
+            if result == 'not_found': return self.reply(404, {'error': 'not found'})
+            if result == 'active': return self.reply(409, {'error': 'cancel active job first'})
+            return self.reply(200, {'deleted': True})
         def do_POST(self):
             if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
             path = urlsplit(self.path).path
