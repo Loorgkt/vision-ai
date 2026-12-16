@@ -32,7 +32,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class FreeModelGateway:
     """Explicitly selected keyless provider; never loads API keys or payment headers."""
-    def __init__(self, models=None, attempts=2, timeout=50):
+    def __init__(self, models=None, attempts=2, timeout=120):
         self.models = tuple(models or ('nvidia/nemotron-3.5-lightning',))
         if not self.models or len(self.models)>2 or any(m not in ALLOWED_MODELS for m in self.models):
             raise WorkflowError('Only the explicitly allowlisted free models may be used')
@@ -64,12 +64,14 @@ class FreeModelGateway:
         last='unavailable'
         for model in self.models:
             for attempt in range(self.attempts):
+                budget=8000 if role in ('developer','debugger') else 3000
                 body={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],
-                      'stream':False,'max_tokens':3000}
+                      'stream':False,'max_tokens':budget}
                 req=urllib.request.Request(BASE+'/chat/completions',data=json.dumps(body,ensure_ascii=False).encode(),
                     headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
+                call_timeout=self.timeout if role in ('architect','reviewer') else self.timeout*2
                 try:
-                    with self.opener.open(req,timeout=self.timeout) as response: raw=response.read(1_000_001)
+                    with self.opener.open(req,timeout=call_timeout) as response: raw=response.read(1_000_001)
                     if len(raw)>1_000_000: raise WorkflowError('Model response too large')
                     parsed=json.loads(raw);text=parsed['choices'][0]['message']['content']
                     if not isinstance(text,str) or not text.strip(): raise WorkflowError('Model returned empty content')
@@ -104,7 +106,25 @@ def parse_json(text):
     for candidate in candidates:
         try:return _load_json(candidate)
         except (ValueError,RecursionError):continue
-    raise WorkflowError('Model returned invalid JSON')
+    # Model sometimes answers with a Python dict literal (single quotes). Literals
+    # never execute code; the result still passes strict shape validators.
+    import ast
+    for candidate in candidates:
+        try:
+            data=ast.literal_eval(candidate)
+        except (ValueError,SyntaxError,RecursionError,MemoryError,TypeError):
+            continue
+        if isinstance(data,(dict,list)):return data
+    hint=' (reply looks truncated; keep files compact)' if text.count('{')>text.count('}') else ''
+    raise WorkflowError('Model returned invalid JSON'+hint)
+
+
+def normalize_model_newlines(path,content):
+    # Models sometimes emit one-line source with literal \n escapes. For python
+    # files with no real line breaks this is always the artifact, so undo it.
+    if path.endswith('.py') and '\n' not in content and '\\n' in content:
+        return content.replace('\\n','\n').replace('\\t','\t')
+    return content
 
 
 def validate_files(files):
@@ -113,6 +133,7 @@ def validate_files(files):
     for f in files:
         if not isinstance(f,dict) or set(f)!={'path','content'}:raise WorkflowError('Invalid file object')
         path,content=f['path'],f['content']
+        content=normalize_model_newlines(path,content)
         if not isinstance(path,str) or not isinstance(content,str):raise WorkflowError('Invalid file fields')
         parts=path.split('/')
         if (not path or len(path)>160 or path.startswith('/') or path.endswith('/') or re.search(r'[\\\x00-\x1f\x7f:]',path)

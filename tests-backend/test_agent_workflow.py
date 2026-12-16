@@ -114,3 +114,14 @@ def test_invalid_json_twice_fails_with_role_context(tmp_path):
     path=tmp_path/'state.json'
     with pytest.raises(m.WorkflowError,match='developer response'):m.AgentWorkflow(Never(),path).start('Example')
     assert json.loads(path.read_text())['stage']=='developer'
+
+def test_parse_json_accepts_python_dict_literal_and_notes_truncation():
+    assert m.parse_json("{'summary':'ok','steps':['one']}")['summary']=='ok'
+    with pytest.raises(m.WorkflowError,match='truncated'):m.parse_json('{"files":[{"path":"a","content":"x')
+
+def test_model_newline_artifact_normalized_for_python_only():
+    files=m.validate_files([{'path':'x.py','content':'a=1\\nb=2'},{'path':'y.json','content':'{"s":"a\\nb"}'}])
+    assert files[0]['content']=='a=1\nb=2'
+    assert files[1]['content']=='{"s":"a\\nb"}'
+    multi=m.validate_files([{'path':'z.py','content':'a=1\nb="c\\nd"'}])
+    assert multi[0]['content']=='a=1\nb="c\\nd"'  # real file: escapes untouched
