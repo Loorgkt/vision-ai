@@ -1,0 +1,19 @@
+name: Sandbox trusted probes
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trusted-probes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Pull pinned probe runtime
+        run: docker pull python@sha256:94167f61bd1ac946d05c1693f3ac2bc0eacfd9258d37ed021766acb6fb7893b8
+      - name: Run fixed trusted security probes (not user code)
+        env:
+          VISION_REQUIRE_DOCKER_TESTS: '1'
+        run: python3 -m unittest discover -s tests-sandbox -p 'test_*.py' -v
