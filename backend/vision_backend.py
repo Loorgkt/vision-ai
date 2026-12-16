@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Local-only durable job API. Does not execute generated code.
 
-The only supported job validates a supplied project's JSON files and paths.
+Supported jobs validate a supplied project's JSON files and paths.
 It is intentionally not a production/public service or a sandbox.
+
+Also exposes an allowlisted OpenAI-compatible chat proxy (POST /chat/completions):
+browsers cannot reach the free keyless provider directly because it sends no CORS
+headers, so the PWA routes chat through this backend (streaming is passed through).
 """
 from __future__ import annotations
 import argparse
@@ -17,6 +21,8 @@ import sqlite3
 import threading
 import time
 import uuid
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -118,6 +124,43 @@ def load_agent_module():
         spec.loader.exec_module(module)
         _AGENT_MODULE = module
     return _AGENT_MODULE
+
+
+CHAT_ROLES = {'system', 'user', 'assistant'}
+CHAT_LIMITS = {'max_tokens': (1, 8000, int), 'temperature': (0, 2, float), 'top_p': (0, 1, float)}
+
+
+def validate_chat_body(obj, allowed):
+    """Validate an OpenAI-style chat body; return a normalized upstream body.
+
+    Only allowlisted free keyless models and plain string messages pass.
+    Unknown keys are dropped so nothing is forwarded by accident.
+    """
+    if not isinstance(obj, dict):
+        raise ValueError('Expected a JSON object')
+    model = obj.get('model')
+    if not isinstance(model, str) or model not in allowed:
+        raise ValueError('Model is not in the allowlist')
+    messages = obj.get('messages')
+    if not isinstance(messages, list) or not 1 <= len(messages) <= 200:
+        raise ValueError('messages must be a non-empty list')
+    clean, total = [], 0
+    for message in messages:
+        if (not isinstance(message, dict) or set(message) != {'role', 'content'}
+                or message['role'] not in CHAT_ROLES or not isinstance(message['content'], str)):
+            raise ValueError('Each message needs role and string content')
+        total += len(message['content'])
+        clean.append({'role': message['role'], 'content': message['content']})
+    if total > 400_000:
+        raise ValueError('Conversation too large')
+    body = {'model': model, 'messages': clean, 'stream': bool(obj.get('stream'))}
+    for key, (low, high, cast) in CHAT_LIMITS.items():
+        if key in obj:
+            value = obj[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                raise ValueError(f'{key} out of range')
+            body[key] = cast(value)
+    return body
 
 
 class Store:
@@ -354,6 +397,56 @@ def make_handler(store, token, origins=(), rate_limit=120):
             self.send_header('X-Content-Type-Options', 'nosniff'); self.send_header('Referrer-Policy', 'no-referrer')
             self.cors(); self.end_headers(); self.wfile.write(body)
 
+        def reply_raw(self, status, content_type, body):
+            self.send_response(status); self.send_header('Content-Type', content_type)
+            self.send_header('Content-Length', str(len(body))); self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff'); self.send_header('Referrer-Policy', 'no-referrer')
+            self.cors(); self.end_headers(); self.wfile.write(body)
+
+        def chat_completions(self, raw):
+            """Allowlisted chat proxy; streaming responses are passed through as they arrive."""
+            agent = load_agent_module()
+            try:
+                body = validate_chat_body(json.loads(raw), agent.ALLOWED_MODELS)
+            except (ValueError, RecursionError) as error:
+                return self.reply(400, {'error': str(error)[:200] or 'invalid request'})
+            base = os.environ.get('VISION_CHAT_UPSTREAM') or agent.BASE
+            if not re.fullmatch(r'https?://[^\s?#]+', base):
+                return self.reply(500, {'error': 'chat upstream misconfigured'})
+            # Keyless provider only: no API keys or payment headers are ever loaded or forwarded.
+            request = urllib.request.Request(base + '/chat/completions',
+                data=json.dumps(body, ensure_ascii=False).encode(),
+                headers={'Content-Type': 'application/json',
+                         'Accept': 'text/event-stream' if body['stream'] else 'application/json'},
+                method='POST')
+            opener = urllib.request.build_opener(agent.NoRedirect)
+            try:
+                response = opener.open(request, timeout=120)
+            except urllib.error.HTTPError as error:
+                payload = error.read(200_001)[:200_000] or b'{"error": "upstream error"}'
+                return self.reply_raw(error.code, 'application/json; charset=utf-8', payload)
+            except (urllib.error.URLError, TimeoutError, OSError):
+                return self.reply(502, {'error': 'model upstream unavailable'})
+            with response:
+                if not body['stream']:
+                    payload = response.read(1_000_001)
+                    if len(payload) > 1_000_000:
+                        return self.reply(502, {'error': 'upstream response too large'})
+                    return self.reply_raw(200, 'application/json; charset=utf-8', payload)
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.cors(); self.end_headers()
+                try:
+                    while True:
+                        chunk = response.readline()
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk); self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+                    pass  # client stopped reading; upstream is closed by the context manager
+
         def do_OPTIONS(self):
             if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
             self.send_response(204)
@@ -396,6 +489,16 @@ def make_handler(store, token, origins=(), rate_limit=120):
             if m:
                 result = store.cancel(m.group(1))
                 return self.reply(200, result) if result else self.reply(404, {'error': 'not found'})
+            if path in ('/chat/completions', '/v1/chat/completions'):
+                if self.headers.get('Transfer-Encoding'): return self.reply(400, {'error': 'transfer encoding unsupported'})
+                try:
+                    length = int(self.headers.get('Content-Length', ''))
+                except ValueError:
+                    return self.reply(400, {'error': 'invalid body size'})
+                if not 0 < length <= MAX_BODY: return self.reply(413, {'error': 'invalid body size'})
+                raw = self.rfile.read(length)
+                if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
+                return self.chat_completions(raw)
             if path != '/jobs': return self.reply(404, {'error': 'not found'})
             if self.headers.get('Transfer-Encoding'): return self.reply(400, {'error': 'transfer encoding unsupported'})
             try:
