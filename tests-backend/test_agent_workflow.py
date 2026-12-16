@@ -63,15 +63,15 @@ def test_gateway_retries_transient_but_not_auth_errors(monkeypatch):
         def open(self,req,timeout):
             self.calls.append(req)
             if req.full_url.endswith('/models'):
-                return Response(json.dumps({'data':[{'id':'nvidia/nemotron-3.5-lightning','pricing':{'input':0,'output':0}}]}).encode())
+                return Response(json.dumps({'data':[{'id':'nvidia/nemotron-3.5-lightning','pricing':{'input':0,'output':0}},{'id':'nvidia/nemotron-3-super-120b','pricing':{'input':0,'output':0}}]}).encode())
             if len(self.calls)==2 or self.code==401:raise urllib.error.HTTPError(req.full_url,self.code,'failure',{},io.BytesIO())
             return Response(json.dumps({'choices':[{'message':{'content':'ok'}}]}).encode())
     monkeypatch.setattr(m.time,'sleep',lambda _:None)
-    gateway=m.FreeModelGateway();gateway.opener=Opener(429)
+    gateway=m.FreeModelGateway(models=('nvidia/nemotron-3.5-lightning',));gateway.opener=Opener(429)
     assert gateway.complete('architect','system','test')[0]=='ok'
     assert len(gateway.opener.calls)==3
     assert all('authorization' not in dict(req.header_items()).keys() for req in gateway.opener.calls)
-    gateway=m.FreeModelGateway();gateway.opener=Opener(401)
+    gateway=m.FreeModelGateway(models=('nvidia/nemotron-3.5-lightning',));gateway.opener=Opener(401)
     with pytest.raises(m.WorkflowError,match='401'):gateway.complete('architect','system','test')
     assert len(gateway.opener.calls)==2
 
@@ -125,3 +125,26 @@ def test_model_newline_artifact_normalized_for_python_only():
     assert files[1]['content']=='{"s":"a\\nb"}'
     multi=m.validate_files([{'path':'z.py','content':'a=1\nb="c\\nd"'}])
     assert multi[0]['content']=='a=1\nb="c\\nd"'  # real file: escapes untouched
+
+def test_gateway_rotates_between_allowlisted_models(monkeypatch):
+    import io,urllib.error
+    seen=[]
+    class Response:
+        def __init__(self,body):self.body=body
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,n):return self.body
+    class Opener:
+        def open(self,req,timeout):
+            if req.full_url.endswith('/models'):
+                return Response(json.dumps({'data':[
+                    {'id':'nvidia/nemotron-3.5-lightning','pricing':{'input':0,'output':0}},
+                    {'id':'nvidia/nemotron-3-super-120b','pricing':{'input':0,'output':0}}]}).encode())
+            body=json.load(__import__('io').BytesIO(req.data))
+            seen.append(body['model'])
+            return Response(json.dumps({'choices':[{'message':{'content':'ok'}}]}).encode())
+    monkeypatch.setattr(m.time,'sleep',lambda _:None)
+    g=m.FreeModelGateway()
+    g.opener=Opener()
+    for _ in range(4):g.complete('architect','s','u')
+    assert seen[0]!=seen[1] and seen[1]!=seen[2] and seen==[seen[0],seen[1],seen[0],seen[1]]

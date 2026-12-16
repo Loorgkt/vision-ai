@@ -33,13 +33,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 class FreeModelGateway:
     """Explicitly selected keyless provider; never loads API keys or payment headers."""
     def __init__(self, models=None, attempts=2, timeout=120):
-        self.models = tuple(models or ('nvidia/nemotron-3.5-lightning',))
+        self.models = tuple(models or ('nvidia/nemotron-3.5-lightning', 'nvidia/nemotron-3-super-120b'))
         if not self.models or len(self.models)>2 or any(m not in ALLOWED_MODELS for m in self.models):
             raise WorkflowError('Only the explicitly allowlisted free models may be used')
         if attempts not in (1,2): raise WorkflowError('At most two attempts per model')
         self.attempts,self.timeout=attempts,timeout
         self.opener=urllib.request.build_opener(NoRedirect)
         self.verified=False
+        self._rot=0  # alternate allowlisted models so corrective retries hit the other one
 
     def verify_free_prices(self):
         req=urllib.request.Request(BASE+'/models',headers={'Accept':'application/json'})
@@ -62,7 +63,8 @@ class FreeModelGateway:
         if role not in ('architect','developer','debugger','reviewer'): raise WorkflowError('Unknown role')
         if len(system)+len(user)>200_000: raise WorkflowError('Model context exceeds configured limit')
         last='unavailable'
-        for model in self.models:
+        start=self._rot%len(self.models);self._rot=(start+1)%len(self.models)
+        for model in self.models[start:]+self.models[:start]:
             for attempt in range(self.attempts):
                 budget=8000 if role in ('developer','debugger') else 3000
                 body={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],
@@ -84,7 +86,7 @@ class FreeModelGateway:
                     last=type(error).__name__
                 except (ValueError,KeyError,IndexError,TypeError) as error:
                     raise WorkflowError('Malformed model response') from error
-                if attempt+1<self.attempts:time.sleep(1)
+                if attempt+1<self.attempts:time.sleep(5)
         raise WorkflowError('Model unavailable: '+last)
 
 
@@ -116,7 +118,8 @@ def parse_json(text):
             continue
         if isinstance(data,(dict,list)):return data
     hint=' (reply looks truncated; keep files compact)' if text.count('{')>text.count('}') else ''
-    raise WorkflowError('Model returned invalid JSON'+hint)
+    snippet=re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]',' ',text)[:160]
+    raise WorkflowError('Model returned invalid JSON'+hint+'; got: '+snippet)
 
 
 def normalize_model_newlines(path,content):
