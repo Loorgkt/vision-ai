@@ -64,6 +64,21 @@ pids=pathlib.Path('/sys/fs/cgroup/pids.max').read_text().strip()
 assert cpu[0] != 'max' and int(cpu[0]) * 2 <= int(cpu[1]), 'CPU quota missing'
 assert pids != 'max' and int(pids) <= 32, 'PID limit missing'
 print('CPU quota and PID cgroup limit: OK')''',
+    'process_limit': '''import errno,os,time
+children=[];limited=False
+try:
+ for _ in range(48):
+  try: pid=os.fork()
+  except OSError as e:
+   assert e.errno == errno.EAGAIN, repr(e)
+   limited=True;break
+  if pid == 0:
+   time.sleep(1.5);os._exit(0)
+  children.append(pid)
+ assert limited, 'process count was not limited'
+finally:
+ for pid in children: os.waitpid(pid,0)
+print('process count limit: OK')''',
     'memory': '''x=bytearray(512*1024*1024);print(len(x))''',
     'timeout': '''while True: pass''',
 }

@@ -81,3 +81,6 @@ Linux-джобы зелёные в каждом ране. Худшие поте�
 
 ## Развёртывание PWA после аудита и модернизации
 - `49763846302` | workflow_dispatch PWA Pages | commit `8e48482` | success: синтаксис веб-кода, GitHub Pages deployment; опубликованные сценарии model-routing и json-checks после развёртывания прошли с мок-провайдером в Chromium. Это не iOS-сборка и не тест реальной модели. Автоматические повторы macOS не запускались.
+
+## Безопасные пробы Docker на отдельном Linux CI
+- `49777235501` | workflow_dispatch `sandbox-probes.yml` | `6b31df5` | success: 6 фиксированных доверенных проб Docker (filesystem/secret, network, tmpfs, CPU/PID configuration, memory, timeout); `test_missing_runtime` skipped, так как Docker на runner установлен. Это временный CI runner, не постоянный backend и не доказательство безопасности недоверенного кода. macOS-пулы не запускались.

@@ -13,7 +13,7 @@ class ContractTests(unittest.TestCase):
     def test_interface_requires_concrete_implementation(self):
         with self.assertRaises(TypeError): engine.ProbeBackend()
     def test_fixed_allowlist_no_arbitrary_execution_api(self):
-        self.assertEqual(set(engine.PROBES),{'filesystem_secret','network','disk','cpu_pids','memory','timeout'})
+        self.assertEqual(set(engine.PROBES),{'filesystem_secret','network','disk','cpu_pids','process_limit','memory','timeout'})
         self.assertFalse(hasattr(engine.DockerProbeBackend,'execute_project'))
         adapter=object.__new__(engine.DockerProbeBackend)
         with self.assertRaises(ValueError): adapter._run('user-provided-command','/tmp/x')

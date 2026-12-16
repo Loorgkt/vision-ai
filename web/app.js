@@ -22,7 +22,7 @@ function render(){
  $('conversationActions').hidden=!chat; $('conversationTitle').textContent=chat?.title || '';
  if(!chat || !chat.messages.length){ const empty=el('div',undefined,'empty'), orb=el('div','✧','orb'); empty.append(orb,el('h2','Начните с идеи'),el('p','Спросите о чём угодно или опишите задачу, над которой хотите поработать.'));box.append(empty); }
  else for(const m of chat.messages){const item=el('div',undefined,`message ${m.role}`);item.append(el('span',m.role==='user'?'Вы':'VISION AI','role'),document.createTextNode(m.content));box.append(item);} box.scrollTop=box.scrollHeight;
- $('modelStatus').textContent=state.settings.model ? `Модель: ${state.settings.model}` : 'Подключите модель в настройках'; document.querySelector('.statusdot').classList.toggle('ready',!!state.settings.model && !!state.settings.url);
+ $('modelStatus').textContent=chat?.lastRequestModel ? `Последний запрос: ${chat.lastRequestModel}` : (state.settings.model ? `Модель: ${state.settings.model}` : 'Подключите модель в настройках'); document.querySelector('.statusdot').classList.toggle('ready',!!state.settings.model && !!state.settings.url);
  $('legacyMemory').hidden=!state.memory.length;const memory=$('memoryList');memory.replaceChildren();state.memory.forEach((value,i)=>{let li=el('li'),label=el('span',value),del=el('button','Удалить');del.type='button';del.onclick=()=>{state.memory.splice(i,1);persist();render();};li.append(label,del);memory.append(li);});
 }
 function endpoint(base){const url=new URL(base);if(url.protocol!=='https:' || url.username || url.password || url.search || url.hash)throw new Error('Нужен HTTPS URL без имени пользователя, пароля и параметров.');url.pathname=url.pathname.replace(/\/+$/,'')+'/chat/completions';return url.toString();}
@@ -128,8 +128,9 @@ $('chatForm').addEventListener('submit',async e=>{
  controller=new AbortController();setBusy(true);let answer='',lastSave=Date.now();
  try{
   const headers={'Content-Type':'application/json'};if(secret)headers.Authorization=`Bearer ${secret}`;
-  const {response}=await requestModel({url,headers,messages,stream:true,signal:controller.signal,role:'chat'});
+  const {response,model:usedModel}=await requestModel({url,headers,messages,stream:true,signal:controller.signal,role:'chat'});
   if(!response.ok){if(response.status===401)throw new Error('Ошибка 401: проверьте API-ключ в настройках; возможно, он не введён или недействителен.');const body=await response.text();throw new Error(`Ошибка сервера ${response.status}: ${body.slice(0,300)}`);}
+  chat.lastRequestModel=usedModel;persist();render();
   if(!response.body)throw new Error('Поток ответа недоступен в браузере.');
   const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';let inserted=false;
   const onEvent=(event)=>{for(const line of event.split('\n')){if(!line.startsWith('data:'))continue;const raw=line.slice(5).trim();if(!raw || raw==='[DONE]')continue;let data;try{data=JSON.parse(raw);}catch(_){throw new Error('Сервер вернул некорректный поток ответа.');}if(data.error)throw new Error(data.error.message || 'Ошибка модели');const delta=data.choices?.[0]?.delta?.content;if(typeof delta==='string'){answer+=delta;if(!inserted){chat.messages.push({role:'assistant',content:''});inserted=true;}chat.messages[chat.messages.length-1].content=answer;if(Date.now()-lastSave>=1000){persist();lastSave=Date.now();}render();}}};

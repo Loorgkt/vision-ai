@@ -1,0 +1,30 @@
+'use strict';
+// Transport preparation only. No endpoint, token, task or connection is created automatically.
+window.VisionBackendClient = Object.freeze({
+ create(rawBase, token){
+  const base=new URL(rawBase);
+  if(base.protocol!=='https:' || base.username || base.password || base.search || base.hash)throw new Error('Backend должен иметь HTTPS-адрес без пароля и параметров.');
+  if(typeof token!=='string' || token.length<32 || token.length>4096 || /[^\x21-\x7e]/.test(token))throw new Error('Некорректный токен backend.');
+  base.pathname=base.pathname.replace(/\/+$/,'');
+  const baseURL=base.toString().replace(/\/$/,'');
+  const validID=id=>{if(typeof id!=='string'||!/^[0-9a-f]{32}$/.test(id))throw new Error('Некорректный ID задачи.');return id;};
+  async function request(method,path,body,options={}){
+   const headers={'Authorization':'Bearer '+token,'Accept':'application/json'};
+   let data;
+   if(body!==undefined){data=JSON.stringify(body);if(new TextEncoder().encode(data).length>2000000)throw new Error('Запрос слишком большой.');headers['Content-Type']='application/json';}
+   if(options.idempotency!==undefined){if(typeof options.idempotency!=='string'||!/^[A-Za-z0-9._-]{1,100}$/.test(options.idempotency))throw new Error('Некорректный ключ повторного запроса.');headers['Idempotency-Key']=options.idempotency;}
+   const response=await fetch(baseURL+path,{method,headers,body:data,signal:options.signal,credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'});
+   if(!response.ok){const error=new Error(`Ошибка backend: HTTP ${response.status}.`);error.status=response.status;throw error;}
+   const text=await response.text();if(text.length>2000000)throw new Error('Ответ backend слишком большой.');
+   try{return JSON.parse(text);}catch(_){throw new Error('Backend вернул некорректный JSON.');}
+  }
+  return Object.freeze({
+   health:(signal)=>request('GET','/health',undefined,{signal}),
+   list:(signal)=>request('GET','/jobs',undefined,{signal}),
+   get:(id,signal)=>request('GET','/jobs/'+validID(id),undefined,{signal}),
+   submitValidation:(files,idempotency,signal)=>request('POST','/jobs',{kind:'validate_project',payload:{files}},{idempotency,signal}),
+   cancel:(id,signal)=>request('POST','/jobs/'+validID(id)+'/cancel',undefined,{signal}),
+   remove:(id,signal)=>request('DELETE','/jobs/'+validID(id),undefined,{signal})
+  });
+ }
+});

@@ -22,6 +22,7 @@ jobs:
       - name: Проверка синтаксиса веб-кода
         run: |
           node --check web/app.js
+          node --check web/backend-client.js
           node --check web/developer.js
           node --check web/planner.js
           node --check web/review.js
