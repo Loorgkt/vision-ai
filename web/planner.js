@@ -34,7 +34,7 @@
   try{
    const headers={'Content-Type':'application/json'};if(secret)headers.Authorization=`Bearer ${secret}`;
    const messages=[{role:'system',content:'Ты инженер-планировщик. Верни только JSON без markdown: {"summary":"краткое описание","steps":[{"title":"название","details":"конкретные результаты этапа"}]}. От 2 до 8 последовательных этапов. Не заявляй что запускал код или тесты. Каждый этап должен быть достаточно небольшим для отдельного изменения файлов.'},{role:'user',content:`Тип: ${p.kind}\nНазвание: ${p.name}\nЦель: ${goal}\nТекущие файлы JSON:\n${files}`}];
-   const response=await fetch(url,{method:'POST',headers,body:JSON.stringify({model:state.settings.model,messages,stream:false}),signal:controller.signal});
+   const {response,model:usedModel}=await requestModel({url,headers,messages,stream:false,signal:controller.signal,role:'architect',onFallback:(from,status,to)=>addBuildLog(p,`Модель ${from} вернула ${status}; пробуем указанную резервную модель ${to}.`)});addBuildLog(p,`Архитектор: модель ${usedModel}, HTTP ${response.status}.`);
    if(!response.ok)throw new Error(`Ошибка сервера ${response.status}`);
    const raw=await response.text();if(raw.length>200000)throw new Error('Ответ слишком большой.');
    const body=JSON.parse(raw);let content=body.choices?.[0]?.message?.content;if(typeof content!=='string')throw new Error('Сервер не вернул текст плана.');

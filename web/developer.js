@@ -40,6 +40,18 @@ function safeFiles(files, allowEmpty=false){
  for(const file of files){if(!file||!validPath(file.path)||typeof file.content!=='string')throw new Error('Ответ содержит недопустимый путь или содержимое файла.');if(seen.has(file.path))throw new Error('Ответ содержит повторяющийся путь.');seen.add(file.path);total+=file.content.length;}
  if(total>MAX_CONTENT)throw new Error('Ответ слишком большой для локального проекта.');return files;
 }
+function jsonChecks(files){
+ const results=[];
+ for(const f of files){if(!f.path.toLowerCase().endsWith('.json'))continue;
+  try{JSON.parse(f.content);results.push({path:f.path,ok:true});}
+  catch(_){results.push({path:f.path,ok:false});}
+ }
+ return results;
+}
+function checkSummary(files){
+ const results=jsonChecks(files);if(!results.length)return 'JSON-файлов для проверки нет. Другой код не запускался.';
+ const invalid=results.filter(r=>!r.ok);return `Проверен синтаксис JSON: ${results.length} файлов, ошибок: ${invalid.length}.`+(invalid.length?` Ошибки: ${invalid.map(r=>r.path).join(', ')}.`:'')+' Другие языки и работа проекта не проверены.';
+}
 function isDirty(){return !$('fileEditor').hidden && $('fileContent').value!==$('fileContent').dataset.original;}
 function canLeave(){return !isDirty() || confirm('Есть несохранённые изменения файла. Отбросить их?');}
 function renderDev(){
@@ -52,7 +64,7 @@ function renderDev(){
  const f=p.files.find(x=>x.path===selectedFile);$('fileEditor').hidden=!f;
  if(f){$('fileTitle').textContent=f.path;$('fileContent').value=f.content;$('fileContent').dataset.original=f.content;}
  $('proposal').hidden=!proposal;
- if(proposal){$('proposalSummary').textContent=proposal.summary;const ul=$('proposalFiles');ul.replaceChildren();proposal.files.forEach(f=>ul.append(el('li',f.path)));$('proposalPreview').textContent=proposal.files.map(f=>`--- ${f.path} ---\n${f.content}`).join('\n\n');}
+ if(proposal){$('proposalChecks').textContent=checkSummary(proposal.files);$('proposalSummary').textContent=proposal.summary;const ul=$('proposalFiles');ul.replaceChildren();proposal.files.forEach(f=>ul.append(el('li',f.path)));$('proposalPreview').textContent=proposal.files.map(f=>`--- ${f.path} ---\n${f.content}`).join('\n\n');}
 }
 $('projectCreate').addEventListener('submit',e=>{e.preventDefault();if(devBusy||!canLeave())return;const name=$('projectName').value.trim(),description=$('projectDescription').value.trim();if(!name)return;const id=uid();if(mutation(()=>{state.projects.unshift({id,name,kind:$('projectKind').value,description,files:[],createdAt:new Date().toISOString()});state.currentProject=id;})){$('projectName').value='';$('projectDescription').value='';selectedFile=null;proposal=null;projectError('');const p=project();addBuildLog(p,'Проект создан на устройстве.','Проект создан');renderDev();if(description){$('devPrompt').value=description;$('devGenerate').click();}}});
 $('projectImport').addEventListener('change',async e=>{
@@ -81,9 +93,9 @@ $('devGenerate').onclick=async()=>{
  if(!addBuildLog(p,'Начата отправка запроса. Проект и описание задачи передаются настроенному API.','Запрос выполняется')){projectError('Не удалось сохранить состояние задачи.');return;}
  renderDev();projectError('');$('devStatus').textContent='Модель готовит изменения…';devBusy=true;controller=new AbortController();$('devGenerate').disabled=true;$('devCancel').hidden=false;
  const messages=[{role:'system',content:'Ты — разработчик. Верни только JSON: {"summary":"описание и план","files":[{"path":"relative/path","content":"полное содержимое файла"}]}. Верни только изменённые или новые файлы, никаких удалений. Не включай ключи, пароли и токены. Код не запускается автоматически.'},{role:'user',content:`Тип: ${p.kind}\nНазвание: ${p.name}\nТекущие файлы JSON:\n${existing}\nЗадача:\n${instruction}`}];
- try{const headers={'Content-Type':'application/json'};if(secret)headers.Authorization=`Bearer ${secret}`;const response=await fetch(url,{method:'POST',headers,body:JSON.stringify({model:state.settings.model,messages,stream:false}),signal:controller.signal});if(!response.ok)throw new Error(`Ошибка сервера ${response.status}`);const raw=await response.text();if(raw.length>MAX_CONTENT*3)throw new Error('Слишком большой ответ сервера.');const body=JSON.parse(raw);let content=body.choices?.[0]?.message?.content;if(typeof content!=='string')throw new Error('Сервер не вернул текст предложения.');content=content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');const result=JSON.parse(content);if(typeof result.summary!=='string'||result.summary.length>10000)throw new Error('Отсутствует корректное описание.');safeFiles(result.files);if(state.currentProject!==id)throw new Error('Активный проект изменился.');proposal={summary:result.summary,files:result.files.map(f=>({path:f.path,content:f.content}))};p.pending={...proposal,revision:existing,planStep};
+ try{const headers={'Content-Type':'application/json'};if(secret)headers.Authorization=`Bearer ${secret}`;const {response,model:usedModel}=await requestModel({url,headers,messages,stream:false,signal:controller.signal,role:'developer',onFallback:(from,status,to)=>addBuildLog(p,`Модель ${from} вернула ${status}; пробуем указанную резервную модель ${to}.`)});addBuildLog(p,`Ответ на запрос к модели ${usedModel}: HTTP ${response.status}.`);if(!response.ok)throw new Error(`Ошибка сервера ${response.status}`);const raw=await response.text();if(raw.length>MAX_CONTENT*3)throw new Error('Слишком большой ответ сервера.');const body=JSON.parse(raw);let content=body.choices?.[0]?.message?.content;if(typeof content!=='string')throw new Error('Сервер не вернул текст предложения.');content=content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');const result=JSON.parse(content);if(typeof result.summary!=='string'||result.summary.length>10000)throw new Error('Отсутствует корректное описание.');safeFiles(result.files);if(state.currentProject!==id)throw new Error('Активный проект изменился.');proposal={summary:result.summary,files:result.files.map(f=>({path:f.path,content:f.content}))};p.pending={...proposal,revision:existing,planStep};
  if(!addBuildLog(p,`Получено ${proposal.files.length} файлов: ${proposal.files.map(f=>f.path).join(', ')}. Проверены структура ответа, пути и объём. Код не запускался, тесты не проводились.`, 'Ожидает вашего подтверждения')){p.pending=null;proposal=null;throw new Error('Не удалось сохранить предложение в хранилище.');}
- $('devStatus').textContent='Предложение готово к проверке.';shouldRefine=true;renderDev();
+ addBuildLog(p,checkSummary(proposal.files));$('devStatus').textContent='Предложение готово к проверке.';shouldRefine=true;renderDev();
  }catch(error){const stopped=error.name==='AbortError';addBuildLog(p,stopped?'Запрос остановлен пользователем.':`Ошибка: ${String(error.message).slice(0,200)}`,stopped?'Остановлено':'Ошибка');projectError(stopped?'Запрос остановлен.':`Не удалось подготовить изменения: ${error.message}`);$('devStatus').textContent='';}finally{controller=null;devBusy=false;$('devGenerate').disabled=false;$('devCancel').hidden=true;if(project()&&window.renderProposalReview)window.renderProposalReview(project());if(project()&&window.renderProjectPlan)window.renderProjectPlan(project());if(shouldRefine && state.settings.autoRefine && project()===p && window.autoRefineProposal)window.autoRefineProposal();}
 };
 $('devCancel').onclick=()=>controller?.abort();

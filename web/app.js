@@ -26,6 +26,21 @@ function render(){
  $('legacyMemory').hidden=!state.memory.length;const memory=$('memoryList');memory.replaceChildren();state.memory.forEach((value,i)=>{let li=el('li'),label=el('span',value),del=el('button','Удалить');del.type='button';del.onclick=()=>{state.memory.splice(i,1);persist();render();};li.append(label,del);memory.append(li);});
 }
 function endpoint(base){const url=new URL(base);if(url.protocol!=='https:' || url.username || url.password || url.search || url.hash)throw new Error('Нужен HTTPS URL без имени пользователя, пароля и параметров.');url.pathname=url.pathname.replace(/\/+$/,'')+'/chat/completions';return url.toString();}
+// User-configured routing stays on the same endpoint and never guesses model prices.
+async function requestModel({url,headers,messages,stream,signal,role,onFallback}){
+ const preferred=(role && state.settings.roles?.[role]) || state.settings.model;
+ const candidates=[preferred];
+ if(state.settings.fallbackEnabled && Array.isArray(state.settings.fallbacks))for(const model of state.settings.fallbacks){if(typeof model==='string' && model.trim() && !candidates.includes(model.trim()))candidates.push(model.trim());if(candidates.length>=4)break;}
+ for(let i=0;i<candidates.length;i++){
+  if(signal?.aborted)throw new DOMException('Остановлено','AbortError');
+  const model=candidates[i];
+  const response=await fetch(url,{method:'POST',headers,body:JSON.stringify({model,messages,stream}),signal});
+  if(response.ok || ![429,502,503,504].includes(response.status) || i===candidates.length-1)return {response,model};
+  if(onFallback)onFallback(model,response.status,candidates[i+1]);
+  if(response.body)try{await response.body.cancel();}catch(_){}
+ }
+ throw new Error('Нет доступной модели.');
+}
 // Saved keys are explicit opt-in, stored separately from exported user data.
 try {
  const savedKey=JSON.parse(localStorage.getItem(SECRET_STORE) || 'null');
@@ -42,6 +57,9 @@ $('settingsForm').addEventListener('submit',e=>{
  try{
   const base=$('apiUrl').value.trim(), target=endpoint(base), model=$('apiModel').value.trim();
   if(!model)throw new Error('Укажите имя модели.');
+  const roles={architect:$('modelArchitect').value.trim(),developer:$('modelDeveloper').value.trim(),reviewer:$('modelReviewer').value.trim()};
+  const fallbacks=$('modelFallbacks').value.split(',').map(v=>v.trim()).filter(Boolean);
+  if(fallbacks.length>3 || [...Object.values(roles),...fallbacks].some(v=>v.length>150 || /[\r\n\t]/.test(v)))throw new Error('Проверьте названия моделей: не более трёх резервных.');
   const typed=$('apiKey').value.trim();
   // Never send a remembered credential to a different server automatically.
   const nextSecret=typed || (secretEndpoint===target ? secret : '');
@@ -51,7 +69,7 @@ $('settingsForm').addEventListener('submit',e=>{
    else localStorage.removeItem(SECRET_STORE);
   } catch (_) { throw new Error('Не удалось изменить сохранение ключа. Проверьте доступность хранилища браузера.'); }
   secret=nextSecret; secretEndpoint=nextSecret ? target : ''; rememberedKey=remember;
-  state.settings.url=base;state.settings.model=model;
+  state.settings.url=base;state.settings.model=model;state.settings.roles=roles;state.settings.fallbacks=[...new Set(fallbacks)];state.settings.fallbackEnabled=$('fallbackEnabled').checked;
   if(!persist())throw new Error('Не удалось сохранить настройки. Проверьте хранилище браузера.');
   updateKeyStatus();render();$('chatError').hidden=true;view('chat');
  }catch(err){alert(err.message);}
@@ -60,7 +78,7 @@ $('removeKey').addEventListener('click',()=>{
  try{localStorage.removeItem(SECRET_STORE);}catch(_){alert('Не удалось удалить ключ из хранилища браузера.');return;}
  secret='';secretEndpoint='';rememberedKey=false;updateKeyStatus();
 });
-$('apiUrl').value=state.settings.url;$('apiModel').value=state.settings.model;$('speak').checked=!!state.settings.speak;$('crossChat').checked=state.settings.crossChat!==false;$('autoRefine').checked=!!state.settings.autoRefine;updateKeyStatus();
+$('apiUrl').value=state.settings.url;$('apiModel').value=state.settings.model;$('modelArchitect').value=state.settings.roles?.architect||'';$('modelDeveloper').value=state.settings.roles?.developer||'';$('modelReviewer').value=state.settings.roles?.reviewer||'';$('modelFallbacks').value=(state.settings.fallbacks||[]).join(', ');$('fallbackEnabled').checked=!!state.settings.fallbackEnabled;$('speak').checked=!!state.settings.speak;$('crossChat').checked=state.settings.crossChat!==false;$('autoRefine').checked=!!state.settings.autoRefine;updateKeyStatus();
 $('speak').addEventListener('change',e=>{state.settings.speak=e.target.checked;persist();});
 $('crossChat').addEventListener('change',e=>{state.settings.crossChat=e.target.checked;persist();});
 $('autoRefine').addEventListener('change',e=>{state.settings.autoRefine=e.target.checked;persist();});
@@ -110,7 +128,7 @@ $('chatForm').addEventListener('submit',async e=>{
  controller=new AbortController();setBusy(true);let answer='',lastSave=Date.now();
  try{
   const headers={'Content-Type':'application/json'};if(secret)headers.Authorization=`Bearer ${secret}`;
-  const response=await fetch(url,{method:'POST',headers,body:JSON.stringify({model:state.settings.model,messages,stream:true}),signal:controller.signal});
+  const {response}=await requestModel({url,headers,messages,stream:true,signal:controller.signal,role:'chat'});
   if(!response.ok){if(response.status===401)throw new Error('Ошибка 401: проверьте API-ключ в настройках; возможно, он не введён или недействителен.');const body=await response.text();throw new Error(`Ошибка сервера ${response.status}: ${body.slice(0,300)}`);}
   if(!response.body)throw new Error('Поток ответа недоступен в браузере.');
   const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';let inserted=false;
@@ -123,7 +141,7 @@ $('chatForm').addEventListener('submit',async e=>{
 const SpeechRecognition=window.SpeechRecognition || window.webkitSpeechRecognition;
 $('voice').addEventListener('click',()=>{if(!SpeechRecognition){alert('Голосовой ввод не поддерживается этим браузером. Попробуйте диктовку на клавиатуре iPhone.');return;}try{const recognition=new SpeechRecognition();recognition.lang=navigator.language || 'ru-RU';recognition.onresult=e=>{$('prompt').value += e.results[0][0].transcript;};recognition.onerror=e=>{$('chatError').textContent=`Ошибка микрофона: ${e.error}`;$('chatError').hidden=false;};recognition.start();}catch(err){alert('Не удалось запустить голосовой ввод: '+err.message);}});
 $('exportData').addEventListener('click',()=>{const blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'}),url=URL.createObjectURL(blob),a=el('a');a.href=url;a.download='vision-ai-data.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
-$('clearData').addEventListener('click',()=>{if(controller){alert('Сначала остановите генерацию.');return;}if(!confirm('Удалить диалоги, память и настройки на этом устройстве? Это нельзя отменить.'))return;try{localStorage.removeItem(SECRET_STORE);localStorage.removeItem(STORE);}catch(_){alert('Не удалось полностью удалить данные из хранилища браузера.');return;}state=initial();secret='';secretEndpoint='';rememberedKey=false; $('apiUrl').value='';$('apiModel').value='';$('speak').checked=false;$('crossChat').checked=true;$('autoRefine').checked=false;updateKeyStatus();render();});
+$('clearData').addEventListener('click',()=>{if(controller){alert('Сначала остановите генерацию.');return;}if(!confirm('Удалить диалоги, память и настройки на этом устройстве? Это нельзя отменить.'))return;try{localStorage.removeItem(SECRET_STORE);localStorage.removeItem(STORE);}catch(_){alert('Не удалось полностью удалить данные из хранилища браузера.');return;}state=initial();secret='';secretEndpoint='';rememberedKey=false; $('apiUrl').value='';$('apiModel').value='';$('modelArchitect').value='';$('modelDeveloper').value='';$('modelReviewer').value='';$('modelFallbacks').value='';$('fallbackEnabled').checked=false;$('speak').checked=false;$('crossChat').checked=true;$('autoRefine').checked=false;updateKeyStatus();render();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden' && controller)persist();});
 render();
 if('serviceWorker' in navigator && location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
