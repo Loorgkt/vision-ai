@@ -87,3 +87,8 @@ Linux-джобы зелёные в каждом ране. Худшие поте�
 - `49778168772` | workflow_dispatch `sandbox-probes.yml` | `ea6431a` | success: семь доверенных Docker-проб, включая фактический предел числа процессов; проверка отсутствующего Docker skipped, т.к. Docker доступен. Это не тест безопасности production-хоста.
 - `49778172447` | workflow_dispatch `pwa-pages.yml` | `ea6431a` | failure: upload успешно завершён, но deploy-pages через 0,4 с не видел `github-pages`; после завершения артефакт присутствует в API. Вероятна задержка доступности метаданных. Добавлена ограниченная пауза 10 секунд перед deploy; повтор будет один, без затрагивания macOS CI.
 - `49778334134` | workflow_dispatch `pwa-pages.yml` | `512ef26` | success: артефакт найден после ограниченной паузы и Pages опубликован; backend-client и chat-fallback проверены на опубликованном сайте с тестовым API. Это не проверка реального iPhone или внешнего backend.
+
+## Настоящие модели на backend (14 декабря, вечер)
+- `49788361709` | push CI | `8e95d37` | failure итогово: Linux «Ядро: swift test (Linux)» success; macOS «Сборка и тесты» cancelled в очереди без шагов (известный дефицит macOS-мощностей), «Подпись» skipped. Новые пулы не пробуются, ручные повторы не запускались.
+- `49790973425` | auto-rerun lost runners | `8e95d37` | in_progress при наблюдении (встроенный sleep 600, лимит ≤3 на ран); `49791312751` scheduled-retry completed success в рамках лимита диспатчей. Ручной rerun сверх лимитов не выполнялся.
+- Deploy PWA для `8e95d37` не запускался: web/** не менялся. Локально перед push: 25 Python-тестов (tests-backend + tests-sandbox) PASS, 1 SKIP (Docker отсутствует ожидаемо); цикл agent_run проверен настоящей моделью (docs/agent-loop-report.md).
