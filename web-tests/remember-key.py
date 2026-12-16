@@ -9,7 +9,7 @@ with sync_playwright() as p:
     page.locator('#apiUrl').fill('https://provider.example/v1')
     page.locator('#apiModel').fill('model')
     page.locator('#apiKey').fill('private-testing-key')
-    page.locator('#rememberKey').check()
+    assert page.locator('#rememberKey').is_checked()
     page.get_by_role('button',name='Сохранить настройки').click()
     page.reload(wait_until='networkidle')
     page.locator('[data-view=settings]').click()
@@ -34,7 +34,7 @@ with sync_playwright() as p:
     assert page.evaluate('localStorage.getItem("vision.web.apiKey.v1")') is None
     page.locator('[data-view=settings]').click();page.locator('#apiKey').fill('second-key');page.locator('#rememberKey').check();page.get_by_role('button',name='Сохранить настройки').click()
     page.locator('[data-view=settings]').click();page.locator('#removeKey').click();page.reload(wait_until='networkidle');page.locator('[data-view=settings]').click()
-    assert not page.locator('#rememberKey').is_checked();assert page.evaluate('localStorage.getItem("vision.web.apiKey.v1")') is None
+    assert page.locator('#rememberKey').is_checked();assert page.evaluate('localStorage.getItem("vision.web.apiKey.v1")') is None
     assert not errors,errors
-    print('PASS: opt-in key persistence, reload, no export, origin binding, explicit deletion')
+    print('PASS: default key persistence, reload, no export, origin binding, explicit deletion')
     browser.close()

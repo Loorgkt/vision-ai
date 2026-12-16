@@ -32,10 +32,10 @@ try {
  if(savedKey && typeof savedKey.key==='string' && savedKey.key && typeof savedKey.endpoint==='string' && state.settings.url && endpoint(state.settings.url)===savedKey.endpoint){secret=savedKey.key;secretEndpoint=savedKey.endpoint;rememberedKey=true;}
 } catch (_) { showStorageWarning(); }
 function updateKeyStatus(){
- $('rememberKey').checked=rememberedKey;
+ $('rememberKey').checked=secret ? rememberedKey : true;
  $('apiKey').value='';
- $('apiKey').placeholder=secret ? 'Ключ установлен; введите новый для замены' : 'Введите ключ';
- $('keyStatus').textContent=rememberedKey ? 'Ключ сохранён на этом устройстве для указанного сервера.' : (secret ? 'Ключ действует только в этой сессии.' : 'Ключ не сохранён.');
+ $('apiKey').placeholder=rememberedKey ? '•••••••• Ключ сохранён' : (secret ? 'Ключ действует до закрытия' : 'Введите ключ');
+ $('keyStatus').textContent=rememberedKey ? '✓ Ключ сохранён. Повторно вводить его не нужно: поле пустое для безопасности.' : (secret ? 'Ключ действует только до закрытия приложения.' : 'Ключ не введён. Вставьте его и нажмите «Сохранить настройки».');
 }
 $('settingsForm').addEventListener('submit',e=>{
  e.preventDefault();
@@ -47,7 +47,7 @@ $('settingsForm').addEventListener('submit',e=>{
   const nextSecret=typed || (secretEndpoint===target ? secret : '');
   const remember=$('rememberKey').checked && !!nextSecret;
   try {
-   if(remember) localStorage.setItem(SECRET_STORE,JSON.stringify({endpoint:target,key:nextSecret}));
+   if(remember){const value=JSON.stringify({endpoint:target,key:nextSecret});localStorage.setItem(SECRET_STORE,value);if(localStorage.getItem(SECRET_STORE)!==value)throw new Error('Storage verification failed');}
    else localStorage.removeItem(SECRET_STORE);
   } catch (_) { throw new Error('Не удалось изменить сохранение ключа. Проверьте доступность хранилища браузера.'); }
   secret=nextSecret; secretEndpoint=nextSecret ? target : ''; rememberedKey=remember;

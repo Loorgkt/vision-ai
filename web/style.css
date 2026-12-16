@@ -17,3 +17,5 @@
 .review-panel{border:1px solid #34425d;border-radius:12px;padding:14px;margin:14px 0}.review-panel h3{margin:0}.review-panel .proposal-preview{max-height:260px}
 
 .auto-review{gap:16px;padding:13px;border:1px solid #354561;border-radius:12px;color:#d1dbed;font-size:13px}.auto-review input{flex-shrink:0}
+
+.key-status{padding:11px 12px;border:1px solid #3d5571;background:#15263b;color:#bce6d8;border-radius:10px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
