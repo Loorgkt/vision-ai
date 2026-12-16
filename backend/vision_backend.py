@@ -73,7 +73,38 @@ def validate_agent_run(payload):
     return True
 
 
+STUDIO_KINDS = ('app', 'program', 'site', 'game', 'telegram_bot', 'roblox', 'video')
+
+
+def validate_studio_run(payload):
+    # Creator jobs describe work for a free external model AND limited trusted
+    # execution of the generated code (RestrictedExecutor). Both consents are
+    # mandatory and must be literal true.
+    if not isinstance(payload, dict) or set(payload) != {'kind', 'goal', 'allow_external_model', 'allow_trusted_execution'}:
+        raise ValueError('Expected an object with kind, goal, allow_external_model, allow_trusted_execution')
+    if payload['kind'] not in STUDIO_KINDS:
+        raise ValueError('Unknown studio kind')
+    goal = payload['goal']
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
+        raise ValueError('Invalid goal')
+    if payload['allow_external_model'] is not True:
+        raise ValueError('studio_run sends the goal to an external free model provider; set allow_external_model to true after consent')
+    if payload['allow_trusted_execution'] is not True:
+        raise ValueError('studio_run executes generated code in a limited trusted environment (no filesystem isolation); set allow_trusted_execution to true after consent')
+    return True
+
+
 _AGENT_MODULE = None
+
+
+def load_creators_module():
+    global _AGENT_MODULE
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'vision_creators', Path(__file__).resolve().parent / 'creators.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def load_agent_module():
@@ -130,6 +161,8 @@ class Store:
             validate_project(payload)
         elif kind == 'agent_run':
             validate_agent_run(payload)
+        elif kind == 'studio_run':
+            validate_studio_run(payload)
         else:
             raise ValueError('Unsupported job kind')
         encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -231,10 +264,26 @@ class Worker:
                     result = validate_project(payload)
                 elif kind == 'agent_run':
                     result = self.run_agent(jobid, payload)
+                elif kind == 'studio_run':
+                    result = self.run_studio(jobid, payload)
                 else:
                     raise ValueError('Unsupported job kind')
                 self.store.finish(jobid, result=result)
             except Exception as error: self.store.finish(jobid, error=error)
+
+    def run_studio(self, jobid, payload):
+        # Creator build with REAL checks in RestrictedExecutor (trusted mode).
+        # Explicit consents were validated at submit time; nothing else opts in.
+        creators = load_creators_module()
+        factory = self.gateway_factory or creators.aw.FreeModelGateway
+        work_root = Path(self.store.directory) / 'creator' / jobid
+        studio = creators.CreatorStudio(payload['kind'], factory(), work_root)
+        state = studio.build(payload['goal'])
+        return {'kind': state['kind'], 'files': state['files'], 'checks': state['checks'],
+                'repairs': state['repairs'], 'review': state['review'], 'events': state['events'],
+                'project_dir': state['project_dir'],
+                'execution': 'trusted mode with limits; not an untrusted sandbox; '
+                             'roblox/video are static exports only'}
 
     def run_agent(self, jobid, payload):
         # Architect->Developer->static checks->Debugger->Reviewer against a free model.
@@ -254,26 +303,84 @@ class Worker:
                 'checkpoint': str(checkpoint)}
 
 
-def make_handler(store, token):
+LANDING_HTML = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    '<meta name="viewport" content="width=device-width,initial-scale=1">'
+    '<title>VISION AI backend</title></head><body style="font-family:system-ui;margin:2rem">'
+    '<h1>VISION AI backend</h1><p>Alive. Use <code>GET /health</code> for status.</p>'
+    '<p>Code execution: trusted mode with strict limits only. Untrusted execution is disabled.</p>'
+    '<p>PWA: open <a href="https://loorgkt.github.io/vision-ai/">loorgkt.github.io/vision-ai</a> '
+    'and set this URL as the backend in the app.</p></body></html>')
+
+
+def make_handler(store, token, origins=(), rate_limit=120):
+    allowed_origins = tuple(origins)
+    window = {}
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass  # never log secrets or submitted projects
+
+        def rate_limited(self):
+            ip = self.client_address[0] if self.client_address else 'unknown'
+            now = time.time()
+            count, start = window.get(ip, (0, now))
+            if now - start > 60:
+                count, start = 0, now
+            count += 1
+            window[ip] = (count, start)
+            if len(window) > 10_000:
+                window.clear()
+            return count > rate_limit
+
+        def cors(self):
+            origin = self.headers.get('Origin')
+            if not origin or not allowed_origins:
+                return
+            if '*' in allowed_origins:
+                self.send_header('Access-Control-Allow-Origin', '*')
+            elif origin in allowed_origins:
+                self.send_header('Access-Control-Allow-Origin', origin)
+                self.send_header('Vary', 'Origin')
+
         def reply(self, status, payload):
             body = json.dumps(payload, ensure_ascii=False).encode()
             self.send_response(status); self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.send_header('Content-Length', str(len(body))); self.send_header('Cache-Control', 'no-store'); self.end_headers(); self.wfile.write(body)
+            self.send_header('Content-Length', str(len(body))); self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff'); self.send_header('Referrer-Policy', 'no-referrer')
+            self.cors(); self.end_headers(); self.wfile.write(body)
+
+        def reply_html(self, status, html):
+            body = html.encode()
+            self.send_response(status); self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body))); self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff'); self.send_header('Referrer-Policy', 'no-referrer')
+            self.cors(); self.end_headers(); self.wfile.write(body)
+
+        def do_OPTIONS(self):
+            if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
+            self.send_response(204)
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Idempotency-Key')
+            self.send_header('Access-Control-Max-Age', '600')
+            self.send_header('Content-Length', '0')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.cors(); self.end_headers()
         def authorized(self):
             header = self.headers.get('Authorization', '')
             return hmac.compare_digest(header.encode('utf-8'), ('Bearer ' + token).encode('utf-8'))
         def do_GET(self):
-            if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
+            if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
             path = urlsplit(self.path).path
-            if path == '/health': return self.reply(200, {'status': 'ok', 'executor': 'disabled'})
+            if path == '/': return self.reply_html(200, LANDING_HTML)  # public status page
+            if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
+            if path == '/health': return self.reply(200, {'status': 'ok', 'executor': 'disabled',
+                                                          'trusted_execution': 'limited',
+                                                          'untrusted_execution': 'disabled'})
             if path == '/jobs': return self.reply(200, {'jobs': store.list_jobs()})
             m = re.fullmatch(r'/jobs/([0-9a-f]{32})', path)
             if not m: return self.reply(404, {'error': 'not found'})
             result = store.get(m.group(1))
             return self.reply(200, result) if result else self.reply(404, {'error': 'not found'})
         def do_DELETE(self):
+            if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
             if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
             m = re.fullmatch(r'/jobs/([0-9a-f]{32})', urlsplit(self.path).path)
             if not m: return self.reply(404, {'error': 'not found'})
@@ -282,6 +389,7 @@ def make_handler(store, token):
             if result == 'active': return self.reply(409, {'error': 'cancel active job first'})
             return self.reply(200, {'deleted': True})
         def do_POST(self):
+            if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
             if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
             path = urlsplit(self.path).path
             m = re.fullmatch(r'/jobs/([0-9a-f]{32})/cancel', path)
@@ -296,8 +404,8 @@ def make_handler(store, token):
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run'):
-                    return self.reply(400, {'error': 'only validate_project and agent_run are supported; code execution is disabled'})
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run'):
+                    return self.reply(400, {'error': 'only validate_project, agent_run and studio_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
                     return self.reply(400, {'error': 'invalid idempotency key'})
@@ -313,20 +421,34 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data-dir', required=True)
     parser.add_argument('--port', type=int, default=8766)
+    parser.add_argument('--bind', default='127.0.0.1',
+                        help='default loopback only; use 0.0.0.0 solely behind a TLS proxy with auth')
     args = parser.parse_args()
+    origins = tuple(o.strip() for o in os.environ.get('VISION_ALLOWED_ORIGINS', '').split(',') if o.strip())
+    try:
+        rate_limit = int(os.environ.get('VISION_RATE_LIMIT', '120'))
+    except ValueError:
+        parser.error('VISION_RATE_LIMIT must be an integer')
+    if not 1 <= rate_limit <= 100_000:
+        parser.error('VISION_RATE_LIMIT out of range')
     token = os.environ.get('VISION_BACKEND_TOKEN', '')
     if len(token) < 32 or not token.isascii() or not token.isprintable() or any(ch.isspace() for ch in token):
         parser.error('VISION_BACKEND_TOKEN must be an ASCII token of at least 32 characters')
     store = Store(args.data_dir)
     worker = Worker(store)
     try:
-        # Never expose this development API directly to the network.
-        server = ThreadingHTTPServer(('127.0.0.1', args.port), make_handler(store, token))
+        if args.bind not in ('127.0.0.1', '0.0.0.0'):
+            parser.error('--bind must be 127.0.0.1 or 0.0.0.0')
+        if args.bind != '127.0.0.1' and not origins:
+            print('WARNING: listening on all interfaces without VISION_ALLOWED_ORIGINS; '
+                  'put a TLS proxy in front and configure allowed origins', flush=True)
+        server = ThreadingHTTPServer((args.bind, args.port), make_handler(store, token, origins, rate_limit))
         server.daemon_threads = True
         worker.start()
         def shutdown(*_): threading.Thread(target=server.shutdown, daemon=True).start()
         signal.signal(signal.SIGTERM, shutdown); signal.signal(signal.SIGINT, shutdown)
-        print(f'VISION backend listening on loopback port {server.server_port}; execution disabled', flush=True)
+        print(f'VISION backend listening on {args.bind}:{server.server_port}; '
+              f'untrusted execution disabled; trusted mode limited', flush=True)
         server.serve_forever(poll_interval=0.1)
     finally:
         worker.stop()
