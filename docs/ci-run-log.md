@@ -92,3 +92,6 @@ Linux-джобы зелёные в каждом ране. Худшие поте�
 - `49788361709` | push CI | `8e95d37` | failure итогово: Linux «Ядро: swift test (Linux)» success; macOS «Сборка и тесты» cancelled в очереди без шагов (известный дефицит macOS-мощностей), «Подпись» skipped. Новые пулы не пробуются, ручные повторы не запускались.
 - `49790973425` | auto-rerun lost runners | `8e95d37` | in_progress при наблюдении (встроенный sleep 600, лимит ≤3 на ран); `49791312751` scheduled-retry completed success в рамках лимита диспатчей. Ручной rerun сверх лимитов не выполнялся.
 - Deploy PWA для `8e95d37` не запускался: web/** не менялся. Локально перед push: 25 Python-тестов (tests-backend + tests-sandbox) PASS, 1 SKIP (Docker отсутствует ожидаемо); цикл agent_run проверен настоящей моделью (docs/agent-loop-report.md).
+
+## AppStudio и ограниченный исполнитель (14 декабря, ночь)
+- `49799067870` | push CI | `f700500` | Linux «Ядро: swift test (Linux)» completed success (Swift + scripts/sse-smoke); macOS «Сборка и тесты» queued при наблюдении (известная задержка мощностей, авто-повторы включены, ручные не запускались). Локально перед push: 40 Python-тестов PASS + 1 SKIP; настоящий E2E моделью (создание→тесты→починка→запуск→roundtrip) в docs/studio-e2e-report.md.
