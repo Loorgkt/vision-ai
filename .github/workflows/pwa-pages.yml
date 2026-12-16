@@ -34,5 +34,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web
+      - name: Дождаться регистрации артефакта Pages
+        run: sleep 10
       - id: deployment
         uses: actions/deploy-pages@v4
