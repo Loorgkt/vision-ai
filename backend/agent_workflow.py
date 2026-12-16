@@ -25,6 +25,11 @@ MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL = 24, 80_000, 240_000
 class WorkflowError(Exception): pass
 
 
+class ModelOutputError(WorkflowError):
+    """Model answered, but the content is unusable (bad JSON, truncated, oversized).
+    Distinct from transport errors: worth one corrective retry."""
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise WorkflowError('Provider redirect refused')
@@ -75,9 +80,11 @@ class FreeModelGateway:
                 try:
                     with self.opener.open(req,timeout=call_timeout) as response: raw=response.read(1_000_001)
                     if len(raw)>1_000_000: raise WorkflowError('Model response too large')
-                    parsed=json.loads(raw);text=parsed['choices'][0]['message']['content']
-                    if not isinstance(text,str) or not text.strip(): raise WorkflowError('Model returned empty content')
-                    if len(text)>180_000: raise WorkflowError('Model output too large')
+                    parsed=json.loads(raw);choice=parsed['choices'][0];text=choice['message']['content']
+                    if choice.get('finish_reason')=='length':
+                        raise ModelOutputError('Model response truncated at token budget')
+                    if not isinstance(text,str) or not text.strip(): raise ModelOutputError('Model returned empty content')
+                    if len(text)>180_000: raise ModelOutputError('Model output too large')
                     return text,model
                 except urllib.error.HTTPError as error:
                     last=f'HTTP {error.code}'
@@ -85,7 +92,7 @@ class FreeModelGateway:
                 except (urllib.error.URLError,TimeoutError) as error:
                     last=type(error).__name__
                 except (ValueError,KeyError,IndexError,TypeError) as error:
-                    raise WorkflowError('Malformed model response') from error
+                    raise ModelOutputError('Malformed model response') from error
                 if attempt+1<self.attempts:time.sleep(5)
         raise WorkflowError('Model unavailable: '+last)
 
@@ -95,7 +102,7 @@ def _load_json(candidate):
 
 
 def parse_json(text):
-    if not isinstance(text,str) or len(text)>180_000:raise WorkflowError('Invalid or oversized model output')
+    if not isinstance(text,str) or len(text)>180_000:raise ModelOutputError('Invalid or oversized model output')
     text=text.strip()
     candidates=[text]
     stripped=re.sub(r'^```(?:json)?\s*','',text,flags=re.I)
@@ -117,9 +124,9 @@ def parse_json(text):
         except (ValueError,SyntaxError,RecursionError,MemoryError,TypeError):
             continue
         if isinstance(data,(dict,list)):return data
-    hint=' (reply looks truncated; keep files compact)' if text.count('{')>text.count('}') else ''
+    hint=' (reply looks truncated; keep files compact)' if text.count('{')>text.count('}') or not text.rstrip().endswith('}') else ''
     snippet=re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]',' ',text)[:160]
-    raise WorkflowError('Model returned invalid JSON'+hint+'; got: '+snippet)
+    raise ModelOutputError('Model returned invalid JSON'+hint+'; got: '+snippet)
 
 
 def normalize_model_newlines(path,content):
@@ -198,17 +205,25 @@ class AgentWorkflow:
         if state['stage'] not in ('architect','developer'):validate_files(state.get('files'))
         return self.run(state)
     def call_validated(self,role,system,user,validate):
-        # One corrective retry covers invalid JSON and malformed shapes from the model.
+        # One corrective retry covers bad content (invalid/truncated JSON, malformed
+        # shapes). Transport errors (429, timeouts) propagate without this retry.
         for attempt in range(2):
-            text,model=self.gateway.complete(role,system,user)
+            text=None
             try:
-                return validate(parse_json(text)),model
-            except WorkflowError as error:
-                if attempt==0:
-                    user=(user+'\n\nYour previous reply was not valid for this step: '
-                          +str(error)[:120]+'. Return ONLY the requested JSON object, nothing else.')
-                    continue
-                raise WorkflowError(f'{error} in {role} response') from error
+                text,model=self.gateway.complete(role,system,user)
+            except ModelOutputError as error:
+                content_error=error
+            if text is not None:
+                try:
+                    return validate(parse_json(text)),model
+                except WorkflowError as error:
+                    content_error=error
+            if attempt==0:
+                user=(user+'\n\nYour previous reply was not valid for this step: '
+                      +str(content_error)[:120]+'. Return ONLY the requested JSON object, '
+                      'compact, with real newlines in code; reduce file size if truncated.')
+                continue
+            raise WorkflowError(f'{content_error} in {role} response') from content_error
 
     def event(self,state,role,message,model=None):
         state['events'].append({'role':role,'message':message,'model':model});self.save(state)

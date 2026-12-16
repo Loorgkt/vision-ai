@@ -148,3 +148,39 @@ def test_gateway_rotates_between_allowlisted_models(monkeypatch):
     g.opener=Opener()
     for _ in range(4):g.complete('architect','s','u')
     assert seen[0]!=seen[1] and seen[1]!=seen[2] and seen==[seen[0],seen[1],seen[0],seen[1]]
+
+def test_truncated_response_is_content_error_and_corrected(monkeypatch):
+    class Response:
+        def __init__(self,body):self.body=body
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,n):return self.body
+    catalog=json.dumps({'data':[{'id':'nvidia/nemotron-3.5-lightning','pricing':{'input':0,'output':0}}]}).encode()
+    truncated=json.dumps({'choices':[{'message':{'content':'{"files":[{"path":"a","content":"cut"}'},'finish_reason':'length'}]}).encode()
+    good=json.dumps({'choices':[{'message':{'content':'{"summary":"ok","steps":["one"]}'},'finish_reason':'stop'}]}).encode()
+    state={'n':0}
+    class Opener:
+        def open(self,req,timeout):
+            if req.full_url.endswith('/models'):return Response(catalog)
+            state['n']+=1
+            return Response(truncated if state['n']==1 else good)
+    monkeypatch.setattr(m.time,'sleep',lambda _:None)
+    g=m.FreeModelGateway(models=('nvidia/nemotron-3.5-lightning',));g.opener=Opener()
+    wf=m.AgentWorkflow(g,__import__('pathlib').Path('/tmp/unused-cp.json'))
+    plan,_=wf.call_validated('architect','s','u',lambda d:d)
+    assert plan['summary']=='ok' and state['n']==2
+
+def test_finish_reason_length_raises_model_output_error(monkeypatch):
+    class Response:
+        def __init__(self,body):self.body=body
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,n):return self.body
+    catalog=json.dumps({'data':[{'id':'nvidia/nemotron-3.5-lightning','pricing':{'input':0,'output':0}}]}).encode()
+    truncated=json.dumps({'choices':[{'message':{'content':'{"cut":'},'finish_reason':'length'}]}).encode()
+    class Opener:
+        def open(self,req,timeout):
+            return Response(catalog if req.full_url.endswith('/models') else truncated)
+    monkeypatch.setattr(m.time,'sleep',lambda _:None)
+    g=m.FreeModelGateway(models=('nvidia/nemotron-3.5-lightning',));g.opener=Opener()
+    with pytest.raises(m.ModelOutputError,match='truncated'):g.complete('developer','s','u')

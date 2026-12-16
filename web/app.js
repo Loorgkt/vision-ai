@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id);
 const STORE = 'vision.web.v1';
 const SECRET_STORE = 'vision.web.apiKey.v1';
+const BACKEND_SECRET_STORE = 'vision.web.backendToken.v1';
 const initial = () => ({conversations: [], current: null, memory: [], projects: [], currentProject: null, settings: {url:'', model:'', speak:false, crossChat:true, autoRefine:false}});
 let state = initial(), secret = '', secretEndpoint = '', rememberedKey = false, controller = null;
 try { const saved = JSON.parse(localStorage.getItem(STORE) || 'null'); if(saved && Array.isArray(saved.conversations) && Array.isArray(saved.memory)) state = {...initial(), ...saved, settings:{...initial().settings, ...saved.settings}}; } catch (_) { showStorageWarning(); }
@@ -46,6 +47,18 @@ try {
  const savedKey=JSON.parse(localStorage.getItem(SECRET_STORE) || 'null');
  if(savedKey && typeof savedKey.key==='string' && savedKey.key && typeof savedKey.endpoint==='string' && state.settings.url && endpoint(state.settings.url)===savedKey.endpoint){secret=savedKey.key;secretEndpoint=savedKey.endpoint;rememberedKey=true;}
 } catch (_) { showStorageWarning(); }
+// Backend token for creators/agent jobs: same opt-in persistence rules as the API key.
+let backendSecret='', rememberedBackend=false;
+try {
+ const savedBackend=JSON.parse(localStorage.getItem(BACKEND_SECRET_STORE) || 'null');
+ if(savedBackend && typeof savedBackend.token==='string' && savedBackend.token && typeof savedBackend.url==='string' && savedBackend.url===state.settings.backendUrl){backendSecret=savedBackend.token;rememberedBackend=true;}
+} catch (_) { showStorageWarning(); }
+function updateBackendStatus(){
+ $('rememberBackend').checked=backendSecret ? rememberedBackend : true;
+ $('backendToken').value='';
+ $('backendToken').placeholder=rememberedBackend ? '•••••••• Токен сохранён' : (backendSecret ? 'Токен действует до закрытия' : 'Введите токен backend');
+ $('backendStatus').textContent=!state.settings.backendUrl ? 'Backend не настроен: креаторы и задачи агента недоступны.' : (rememberedBackend ? '✓ Токен backend сохранён.' : (backendSecret ? 'Токен действует только до закрытия приложения.' : 'URL сохранён, токен не введён.'));
+}
 function updateKeyStatus(){
  $('rememberKey').checked=secret ? rememberedKey : true;
  $('apiKey').value='';
@@ -70,14 +83,32 @@ $('settingsForm').addEventListener('submit',e=>{
   } catch (_) { throw new Error('Не удалось изменить сохранение ключа. Проверьте доступность хранилища браузера.'); }
   secret=nextSecret; secretEndpoint=nextSecret ? target : ''; rememberedKey=remember;
   state.settings.url=base;state.settings.model=model;state.settings.roles=roles;state.settings.fallbacks=[...new Set(fallbacks)];state.settings.fallbackEnabled=$('fallbackEnabled').checked;
+  // Backend URL/token: validated shape, stored like the API key, never exported.
+  const backendUrlInput=$('backendUrl').value.trim();
+  if(backendUrlInput){
+   const probe=new URL(backendUrlInput);
+   if(probe.protocol!=='https:' || probe.username || probe.password || probe.search || probe.hash)throw new Error('Backend должен иметь HTTPS-адрес без пароля и параметров.');
+   probe.pathname=probe.pathname.replace(/\/+$/,'');
+   state.settings.backendUrl=probe.toString().replace(/\/$/,'');
+  } else state.settings.backendUrl='';
+  const typedBackend=$('backendToken').value.trim();
+  if(typedBackend && (typedBackend.length<32 || typedBackend.length>4096 || /[^\x21-\x7e]/.test(typedBackend)))throw new Error('Некорректный токен backend.');
+  const nextBackend=typedBackend || (rememberedBackend && state.settings.backendUrl ? backendSecret : '');
+  const rememberBackend=$('rememberBackend').checked && !!nextBackend && !!state.settings.backendUrl;
+  try {
+   if(rememberBackend){const value=JSON.stringify({url:state.settings.backendUrl,token:nextBackend});localStorage.setItem(BACKEND_SECRET_STORE,value);if(localStorage.getItem(BACKEND_SECRET_STORE)!==value)throw new Error('Storage verification failed');}
+   else localStorage.removeItem(BACKEND_SECRET_STORE);
+  } catch (_) { throw new Error('Не удалось изменить сохранение токена backend.'); }
+  backendSecret=state.settings.backendUrl ? nextBackend : ''; rememberedBackend=rememberBackend;
   if(!persist())throw new Error('Не удалось сохранить настройки. Проверьте хранилище браузера.');
-  updateKeyStatus();render();$('chatError').hidden=true;view('chat');
+  updateKeyStatus();updateBackendStatus();render();$('chatError').hidden=true;view('chat');
  }catch(err){alert(err.message);}
 });
 $('removeKey').addEventListener('click',()=>{
  try{localStorage.removeItem(SECRET_STORE);}catch(_){alert('Не удалось удалить ключ из хранилища браузера.');return;}
  secret='';secretEndpoint='';rememberedKey=false;updateKeyStatus();
 });
+$('backendUrl').value=state.settings.backendUrl||'';updateBackendStatus();
 $('apiUrl').value=state.settings.url;$('apiModel').value=state.settings.model;$('modelArchitect').value=state.settings.roles?.architect||'';$('modelDeveloper').value=state.settings.roles?.developer||'';$('modelReviewer').value=state.settings.roles?.reviewer||'';$('modelFallbacks').value=(state.settings.fallbacks||[]).join(', ');$('fallbackEnabled').checked=!!state.settings.fallbackEnabled;$('speak').checked=!!state.settings.speak;$('crossChat').checked=state.settings.crossChat!==false;$('autoRefine').checked=!!state.settings.autoRefine;updateKeyStatus();
 $('speak').addEventListener('change',e=>{state.settings.speak=e.target.checked;persist();});
 $('crossChat').addEventListener('change',e=>{state.settings.crossChat=e.target.checked;persist();});
