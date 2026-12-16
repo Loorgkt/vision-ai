@@ -1,0 +1,12 @@
+{
+  "name": "file-size-formatter",
+  "version": "0.1.0",
+  "author": "synthetic-smoke-test",
+  "description": "Dependency-free Python utility to format file sizes into human-readable units.",
+  "entrypoint": "src/file_size.py",
+  "files": [
+    "src/file_size.py",
+    "README.md",
+    "metadata.json"
+  ]
+}

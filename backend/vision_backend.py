@@ -61,6 +61,34 @@ def validate_project(payload):
             'passed': not problems, 'scope': 'JSON syntax only; no code execution or project tests'}
 
 
+def validate_agent_run(payload):
+    # Agent jobs describe work for a free external model. Generated code is never executed.
+    if not isinstance(payload, dict) or set(payload) != {'goal', 'allow_external_model'}:
+        raise ValueError('Expected an object with goal and allow_external_model')
+    goal = payload['goal']
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 5000:
+        raise ValueError('Invalid goal')
+    if payload['allow_external_model'] is not True:
+        raise ValueError('agent_run sends the goal to an external free model provider; set allow_external_model to true after consent')
+    return True
+
+
+_AGENT_MODULE = None
+
+
+def load_agent_module():
+    # Lazy sibling import keeps the validation-only path dependency-free.
+    global _AGENT_MODULE
+    if _AGENT_MODULE is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'vision_agent_workflow', Path(__file__).resolve().parent / 'agent_workflow.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _AGENT_MODULE = module
+    return _AGENT_MODULE
+
+
 class Store:
     def __init__(self, directory):
         self.directory = Path(directory)
@@ -96,11 +124,16 @@ class Store:
         fcntl.flock(self.lockfile, fcntl.LOCK_UN)
         self.lockfile.close()
 
-    def submit(self, payload, idem=None):
+    def submit(self, payload, idem=None, kind='validate_project'):
         # Validate *before* queueing, but expose findings as asynchronous result.
-        validate_project(payload)
+        if kind == 'validate_project':
+            validate_project(payload)
+        elif kind == 'agent_run':
+            validate_agent_run(payload)
+        else:
+            raise ValueError('Unsupported job kind')
         encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-        digest = hashlib.sha256(encoded.encode()).hexdigest()
+        digest = hashlib.sha256((kind + ':' + encoded).encode()).hexdigest()
         now = time.time()
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -115,7 +148,7 @@ class Store:
                 raise ValueError('Job storage limit reached')
             jobid = uuid.uuid4().hex
             db.execute('INSERT INTO jobs(id,kind,state,payload,digest,idempotency,created,updated) VALUES(?,?,?,?,?,?,?,?)',
-                       (jobid, 'validate_project', 'queued', encoded, digest, idem, now, now))
+                       (jobid, kind, 'queued', encoded, digest, idem, now, now))
         return jobid, True
 
     def get(self, jobid):
@@ -160,10 +193,10 @@ class Store:
     def claim(self):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT id,payload FROM jobs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
+            row = db.execute("SELECT id,kind,payload FROM jobs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
             if row:
                 db.execute("UPDATE jobs SET state='running',attempts=attempts+1,updated=? WHERE id=?", (time.time(), row['id']))
-                return row['id'], json.loads(row['payload'])
+                return row['id'], row['kind'], json.loads(row['payload'])
         return None
 
     def finish(self, jobid, result=None, error=None):
@@ -178,8 +211,9 @@ class Store:
 
 
 class Worker:
-    def __init__(self, store):
+    def __init__(self, store, gateway_factory=None):
         self.store, self.halt = store, threading.Event()
+        self.gateway_factory = gateway_factory  # tests inject a fake; production uses FreeModelGateway
         self.thread = threading.Thread(target=self.loop, daemon=True)
     def start(self): self.thread.start()
     def stop(self):
@@ -191,9 +225,33 @@ class Worker:
             if item is None:
                 self.halt.wait(0.1)
                 continue
-            jobid, payload = item
-            try: self.store.finish(jobid, result=validate_project(payload))
+            jobid, kind, payload = item
+            try:
+                if kind == 'validate_project':
+                    result = validate_project(payload)
+                elif kind == 'agent_run':
+                    result = self.run_agent(jobid, payload)
+                else:
+                    raise ValueError('Unsupported job kind')
+                self.store.finish(jobid, result=result)
             except Exception as error: self.store.finish(jobid, error=error)
+
+    def run_agent(self, jobid, payload):
+        # Architect->Developer->static checks->Debugger->Reviewer against a free model.
+        # Files are generated as data and saved only to the private checkpoint;
+        # no generated code is imported or executed. A checkpoint left by a dead
+        # process is resumed, so a crash cannot silently restart the plan.
+        agent = load_agent_module()
+        checkpoint = Path(self.store.directory) / 'agent' / (jobid + '.json')
+        factory = self.gateway_factory or agent.FreeModelGateway
+        workflow = agent.AgentWorkflow(
+            factory(), checkpoint,
+            should_cancel=lambda: bool(self.store.get(jobid)['cancel_requested']))
+        state = workflow.resume() if checkpoint.exists() else workflow.start(payload['goal'])
+        return {'plan': state['plan'], 'files': state['files'], 'checks': state['checks'],
+                'repairs': state['repairs'], 'review': state['review'], 'events': state['events'],
+                'runtime_execution': 'not performed; generated code was never imported or run',
+                'checkpoint': str(checkpoint)}
 
 
 def make_handler(store, token):
@@ -238,15 +296,16 @@ def make_handler(store, token):
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] != 'validate_project':
-                    return self.reply(400, {'error': 'only validate_project is supported; code execution is disabled'})
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run'):
+                    return self.reply(400, {'error': 'only validate_project and agent_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
                     return self.reply(400, {'error': 'invalid idempotency key'})
-                jobid, created = store.submit(obj['payload'], idem)
+                jobid, created = store.submit(obj['payload'], idem, obj['kind'])
                 return self.reply(202 if created else 200, {'id': jobid, 'created': created})
-            except (ValueError, UnicodeDecodeError, RecursionError):
-                return self.reply(400, {'error': 'invalid request or duplicate idempotency key'})
+            except (ValueError, UnicodeDecodeError, RecursionError) as error:
+                # Messages are fixed developer strings or parser positions; never echo the payload.
+                return self.reply(400, {'error': str(error)[:200] or 'invalid request'})
     return Handler
 
 

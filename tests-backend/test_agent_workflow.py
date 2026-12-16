@@ -1,0 +1,116 @@
+import importlib.util
+import json
+from pathlib import Path
+import pytest
+
+ROOT=Path(__file__).resolve().parents[1]
+spec=importlib.util.spec_from_file_location('agent_workflow',ROOT/'backend'/'agent_workflow.py')
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+
+class FakeGateway:
+    def __init__(self,fail_once=False):self.roles=[];self.contexts={};self.fail_once=fail_once
+    def complete(self,role,system,user):
+        self.roles.append(role);self.contexts.setdefault(role,[]).append(user)
+        if self.fail_once and role=='developer':self.fail_once=False;raise m.WorkflowError('temporary failure')
+        if role=='architect':return json.dumps({'summary':'small project','steps':['create','check']}),'test-model'
+        if role=='developer':return json.dumps({'files':[{'path':'app.py','content':'def broken(:\n pass\n'}, {'path':'manifest.json','content':'{}'}]}),'test-model'
+        if role=='debugger':return json.dumps({'files':[{'path':'app.py','content':'def fixed():\n return 3\n'}, {'path':'manifest.json','content':'{}'}]}),'test-model'
+        return 'Review: runtime behaviour remains untested.','test-model'
+
+def test_agent_communication_actual_syntax_repair_and_checkpoint(tmp_path):
+    gateway=FakeGateway();file=tmp_path/'state.json';state=m.AgentWorkflow(gateway,file).start('A minimal example')
+    assert gateway.roles==['architect','developer','debugger','reviewer']
+    assert 'small project' in gateway.contexts['developer'][0]
+    assert 'app.py' in gateway.contexts['debugger'][0] and 'invalid syntax' in gateway.contexts['debugger'][0]
+    assert state['repairs']==1 and state['stage']=='complete' and all(c['ok'] for c in state['checks'])
+    assert 'fixed' in gateway.contexts['reviewer'][0] and 'untested' in state['review']
+    assert json.loads(file.read_text())['files']==state['files']
+    assert file.stat().st_mode & 0o777==0o600
+    with pytest.raises(m.WorkflowError):m.AgentWorkflow(gateway,file).start('Do not overwrite')
+
+def test_recovery_after_failed_model_and_no_restarting_architect(tmp_path):
+    gateway=FakeGateway(fail_once=True);file=tmp_path/'state.json';w=m.AgentWorkflow(gateway,file)
+    with pytest.raises(m.WorkflowError):w.start('Example')
+    assert json.loads(file.read_text())['stage']=='developer'
+    result=w.resume();assert result['stage']=='complete';assert gateway.roles.count('architect')==1
+
+def test_untrusted_content_is_never_run_and_paths_are_rejected(tmp_path):
+    marker=tmp_path/'should_not_exist';files=m.validate_files([{'path':'main.py','content':f"open({str(marker)!r},'w').write('unsafe')"}])
+    assert m.static_checks(files)[0]['ok'] and not marker.exists()
+    for bad in ('../escape','/etc/passwd','x/../../y','x\\secret','.git/config'):
+        with pytest.raises(m.WorkflowError):m.validate_files([{'path':bad,'content':'x'}])
+    with pytest.raises(m.WorkflowError):m.FreeModelGateway(models=['paid/unknown'])
+    with pytest.raises(m.WorkflowError):m.parse_json('{wrong')
+
+def test_repair_cannot_delete_files(tmp_path):
+    class Drop(FakeGateway):
+        def complete(self,role,system,user):
+            if role=='debugger':return json.dumps({'files':[{'path':'app.py','content':'pass'}]}),'test-model'
+            return super().complete(role,system,user)
+    path=tmp_path/'checkpoint.json'
+    with pytest.raises(m.WorkflowError,match='delete'):m.AgentWorkflow(Drop(),path).start('Example')
+    assert json.loads(path.read_text())['stage']=='debugger'
+
+def test_gateway_retries_transient_but_not_auth_errors(monkeypatch):
+    import io,urllib.error
+    class Response:
+        def __init__(self,body):self.body=body
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,n):return self.body
+    class Opener:
+        def __init__(self,code):self.code=code;self.calls=[]
+        def open(self,req,timeout):
+            self.calls.append(req)
+            if req.full_url.endswith('/models'):
+                return Response(json.dumps({'data':[{'id':'nvidia/nemotron-3.5-lightning','pricing':{'input':0,'output':0}}]}).encode())
+            if len(self.calls)==2 or self.code==401:raise urllib.error.HTTPError(req.full_url,self.code,'failure',{},io.BytesIO())
+            return Response(json.dumps({'choices':[{'message':{'content':'ok'}}]}).encode())
+    monkeypatch.setattr(m.time,'sleep',lambda _:None)
+    gateway=m.FreeModelGateway();gateway.opener=Opener(429)
+    assert gateway.complete('architect','system','test')[0]=='ok'
+    assert len(gateway.opener.calls)==3
+    assert all('authorization' not in dict(req.header_items()).keys() for req in gateway.opener.calls)
+    gateway=m.FreeModelGateway();gateway.opener=Opener(401)
+    with pytest.raises(m.WorkflowError,match='401'):gateway.complete('architect','system','test')
+    assert len(gateway.opener.calls)==2
+
+def test_nonfree_catalog_fails_closed():
+    class Response:
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,n):return json.dumps({'data':[{'id':'nvidia/nemotron-3.5-lightning','pricing':{'input':1,'output':0}}]}).encode()
+    class Opener:
+        def open(self,*args,**kwargs):return Response()
+    gateway=m.FreeModelGateway();gateway.opener=Opener()
+    with pytest.raises(m.WorkflowError,match='free'):gateway.verify_free_prices()
+
+def test_parse_json_recovers_from_markdown_and_prose():
+    good='{"summary":"ok","steps":["one"]}'
+    assert m.parse_json('```json\n'+good+'\n```')['summary']=='ok'
+    assert m.parse_json('Here is the plan:\n'+good+'\nDone.')['summary']=='ok'
+    assert m.parse_json(good)['steps']==['one']
+    with pytest.raises(m.WorkflowError,match='invalid JSON'):m.parse_json('no json here')
+
+def test_model_garbage_gets_one_corrective_retry_then_succeeds(tmp_path):
+    class Wobbly(FakeGateway):
+        def complete(self,role,system,user):
+            if role=='architect' and self.roles.count('architect')==0:
+                self.roles.append(role);self.contexts.setdefault(role,[]).append(user)
+                return 'Sure! Here is a plan, not JSON.','test-model'
+            return super().complete(role,system,user)
+    gateway=Wobbly();file=tmp_path/'state.json'
+    result=m.AgentWorkflow(gateway,file).start('Example')
+    assert result['stage']=='complete'
+    assert gateway.roles.count('architect')==2
+    assert 'not valid for this step' in gateway.contexts['architect'][1]
+
+def test_invalid_json_twice_fails_with_role_context(tmp_path):
+    class Never(FakeGateway):
+        def complete(self,role,system,user):
+            if role=='developer':
+                self.roles.append(role);return '```not json```','test-model'
+            return super().complete(role,system,user)
+    path=tmp_path/'state.json'
+    with pytest.raises(m.WorkflowError,match='developer response'):m.AgentWorkflow(Never(),path).start('Example')
+    assert json.loads(path.read_text())['stage']=='developer'
