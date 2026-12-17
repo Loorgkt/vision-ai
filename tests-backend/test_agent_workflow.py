@@ -42,13 +42,24 @@ def test_untrusted_content_is_never_run_and_paths_are_rejected(tmp_path):
     with pytest.raises(m.WorkflowError):m.FreeModelGateway(models=['paid/unknown'])
     with pytest.raises(m.WorkflowError):m.parse_json('{wrong')
 
-def test_repair_cannot_delete_files(tmp_path):
+def test_repair_partial_never_deletes_files(tmp_path):
     class Drop(FakeGateway):
         def complete(self,role,system,user):
-            if role=='debugger':return json.dumps({'files':[{'path':'app.py','content':'pass'}]}),'test-model'
+            if role=='debugger':return json.dumps({'files':[{'path':'app.py','content':'def fixed():\n return 3\n'}]}),'test-model'
             return super().complete(role,system,user)
     path=tmp_path/'checkpoint.json'
-    with pytest.raises(m.WorkflowError,match='delete'):m.AgentWorkflow(Drop(),path).start('Example')
+    result=m.AgentWorkflow(Drop(),path).start('Example')
+    names={f['path'] for f in result['files']}
+    assert {'app.py','manifest.json'}<=names  # partial repair merges; nothing is ever deleted
+    assert result['repairs']==1 and all(c['ok'] for c in result['checks'])
+
+def test_repair_cannot_add_unknown_paths(tmp_path):
+    class Add(FakeGateway):
+        def complete(self,role,system,user):
+            if role=='debugger':return json.dumps({'files':[{'path':'app.py','content':'pass'},{'path':'evil.py','content':'x'}]}),'test-model'
+            return super().complete(role,system,user)
+    path=tmp_path/'checkpoint.json'
+    with pytest.raises(m.WorkflowError,match='delete'):m.AgentWorkflow(Add(),path).start('Example')
     assert json.loads(path.read_text())['stage']=='debugger'
 
 def test_gateway_retries_transient_but_not_auth_errors(monkeypatch):

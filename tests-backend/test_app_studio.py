@@ -149,8 +149,10 @@ def test_model_cannot_drop_tests_or_hide_failure(tmp_path):
             return super().complete(role, system, user)
 
     studio = studio_mod.AppStudio(Dropper(), tmp_path / 'w')
-    with pytest.raises(studio_mod.aw.WorkflowError, match='delete project files'):
-        studio.build('goal')
+    state = studio.build('goal')
+    names = {f['path'] for f in state['files']}
+    assert any(n.startswith('test_') for n in names)  # dropped tests survive via merge
+    assert state['test_runs'][-1]['exit_code'] == 0  # real tests really ran and passed
 
 
 def test_files_must_include_python_and_unit_tests(tmp_path):

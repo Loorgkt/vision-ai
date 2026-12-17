@@ -19,7 +19,9 @@ import urllib.request
 
 BASE = 'https://blockrun.ai/api/v1'
 ALLOWED_MODELS = frozenset({'nvidia/nemotron-3.5-lightning', 'nvidia/nemotron-3-super-120b'})
-MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL = 24, 80_000, 240_000
+MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL = 60, 80_000, 600_000
+BATCH_THRESHOLD, BATCH_SIZE = 8, 2
+json_only = 'Return only a valid JSON object, no markdown or comments.'
 
 
 class WorkflowError(Exception): pass
@@ -142,6 +144,58 @@ def normalize_model_newlines(path,content):
     return content
 
 
+def _safe_path(path):
+    parts = path.split('/')
+    return not (not path or len(path) > 160 or path.startswith('/') or path.endswith('/')
+                or re.search(r'[\\\x00-\x1f\x7f:]', path)
+                or any(p in ('', '.', '..') or p.lower().startswith('.git') for p in parts))
+
+
+def validate_manifest(paths):
+    """Planned file paths (R1): every entry must be a safe, unique relative path."""
+    if not isinstance(paths, list) or not 2 <= len(paths) <= MAX_FILES:
+        raise WorkflowError('Invalid file manifest')
+    out = []
+    for path in paths:
+        if not isinstance(path, str) or not _safe_path(path.strip()):
+            raise WorkflowError('Unsafe file path')
+        path = path.strip()
+        if path in out:
+            raise WorkflowError('Duplicate file path')
+        out.append(path)
+    return out
+
+
+def normalize_plan(data):
+    """Shared architect-plan shape: summary + 1..6 steps, optional file manifest.
+
+    Steps may come back as dicts; they are flattened to strings and extras are
+    dropped instead of failing the whole reply."""
+    if not isinstance(data, dict):
+        raise WorkflowError('Invalid architecture')
+    summary = data.get('summary')
+    if not isinstance(summary, str) or len(summary) > 5000:
+        raise WorkflowError('Invalid architecture')
+    raw_steps = data.get('steps')
+    steps = []
+    if isinstance(raw_steps, list):
+        for item in raw_steps:
+            if isinstance(item, str) and item.strip():
+                steps.append(item.strip()[:1000])
+            elif isinstance(item, dict):
+                joined = ' — '.join(str(v) for v in item.values() if isinstance(v, (str, int, float)))[:1000]
+                if joined.strip():
+                    steps.append(joined)
+            if len(steps) >= 6:
+                break
+    if not 1 <= len(steps):
+        raise WorkflowError('Invalid architecture')
+    plan = {'summary': summary, 'steps': steps}
+    if data.get('files') is not None:
+        plan['files'] = validate_manifest(data.get('files'))
+    return plan
+
+
 def validate_files(files):
     if not isinstance(files,list) or not 1<=len(files)<=MAX_FILES:raise WorkflowError('Invalid number of files')
     seen=set();clean=[];total=0
@@ -150,14 +204,55 @@ def validate_files(files):
         path,content=f['path'],f['content']
         content=normalize_model_newlines(path,content)
         if not isinstance(path,str) or not isinstance(content,str):raise WorkflowError('Invalid file fields')
-        parts=path.split('/')
-        if (not path or len(path)>160 or path.startswith('/') or path.endswith('/') or re.search(r'[\\\x00-\x1f\x7f:]',path)
-            or any(p in ('','.','..') or p.lower().startswith('.git') for p in parts)):raise WorkflowError('Unsafe file path')
+        if not _safe_path(path):raise WorkflowError('Unsafe file path')
         if path in seen:raise WorkflowError('Duplicate file path')
         size=len(content.encode('utf-8'));total+=size
         if size>MAX_FILE_BYTES or total>MAX_TOTAL:raise WorkflowError('Project too large')
         seen.add(path);clean.append({'path':path,'content':content})
     return clean
+
+
+def fill_files(call, goal, plan, manifest, existing, small_prompt, batch_prompt,
+               validate_full, validate_batch=None, on_batch=None):
+    """Generate project files. Small projects keep the single-call path; projects
+    with a large manifest are generated in small batches (R1) so the output is
+    never truncated at the model token budget. `existing` supports resuming.
+
+    `call(role, system, user, validate)` is the corrective-retry caller;
+    `validate_full` shapes a complete project, `validate_batch` shapes one batch.
+    """
+    validate_batch = validate_batch or validate_full
+    files = [dict(f) for f in existing or []]
+    done = {f['path'] for f in files}
+    manifest = manifest or []
+    pending = [p for p in manifest if p not in done]
+    if not manifest or (len(manifest) <= BATCH_THRESHOLD and not files):
+        ctx = json.dumps({'goal': goal, 'architecture': plan}, ensure_ascii=False)
+        got, model = call('developer', json_only + small_prompt, ctx, validate_full)
+        return got, model
+    if not pending:
+        return files, None
+    model = None
+    while pending:
+        batch = pending[:BATCH_SIZE]
+        wanted = set(batch)
+
+        def batch_validator(data, wanted=wanted):
+            got = validate_batch(data.get('files') if isinstance(data, dict) else None)
+            paths = [f['path'] for f in got]
+            if set(paths) != wanted or len(paths) != len(batch):
+                raise WorkflowError('Generate exactly these files: ' + ', '.join(sorted(wanted)))
+            return got
+
+        ctx = json.dumps({'goal': goal, 'architecture': plan, 'files_done': files,
+                          'generate_only': batch}, ensure_ascii=False)
+        got, model = call('developer', json_only + batch_prompt, ctx, batch_validator)
+        files.extend(got)
+        done |= {f['path'] for f in got}
+        pending = [p for p in pending if p not in done]
+        if on_batch:
+            on_batch(files)
+    return files, model
 
 
 def static_checks(files):
@@ -239,26 +334,18 @@ class AgentWorkflow:
             if self.should_cancel and self.should_cancel():raise WorkflowError('Job cancelled')
             stage=state['stage']
             if stage=='architect':
-                def valid_plan(data):
-                    if not isinstance(data,dict):raise WorkflowError('Invalid architecture')
-                    summary=data.get('summary')
-                    if not isinstance(summary,str) or len(summary)>5000:raise WorkflowError('Invalid architecture')
-                    raw_steps=data.get('steps')
-                    steps=[]
-                    if isinstance(raw_steps,list):
-                        for item in raw_steps:
-                            if isinstance(item,str) and item.strip():steps.append(item.strip()[:1000])
-                            elif isinstance(item,dict):
-                                joined=' — '.join(str(v) for v in item.values() if isinstance(v,(str,int,float)))[:1000]
-                                if joined.strip():steps.append(joined)
-                            if len(steps)>=6:break
-                    if not 1<=len(steps):raise WorkflowError('Invalid architecture')
-                    return {'summary':summary,'steps':steps}
-                plan,model=self.call_validated('architect',json_only+' Shape: {"summary":"...","steps":["..."]}. At most 6 steps. Never claim code ran.',state['goal'],valid_plan)
+                plan,model=self.call_validated('architect',json_only+' Shape: {"summary":"...","steps":["..."]}. At most 6 steps. Never claim code ran. For a project with more than 8 files ALSO include "files": ["relative/path", ...] listing every planned file path.',state['goal'],normalize_plan)
                 state['plan']=plan;state['stage']='developer';self.event(state,'architect','Architecture received',model)
             elif stage=='developer':
-                ctx=json.dumps({'goal':state['goal'],'architecture':state['plan']},ensure_ascii=False)
-                state['files'],model=self.call_validated('developer',json_only+' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. No secrets, never claim tests ran. Keep the project compact: typically 3-6 files, each under 150 lines; small modules beat one huge file.',ctx,lambda data:validate_files(data.get('files') if isinstance(data,dict) else None))
+                small=' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. No secrets, never claim tests ran. Keep the project compact: typically 3-6 files, each under 150 lines; small modules beat one huge file.'
+                batch=' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY the files in "generate_only" — exactly those paths, complete contents, no others; modules listed in "files_done" already exist, import them by exact path. No secrets; never claim tests ran. Plain JSON escaping; keep each file under 250 lines.'
+                def _checkpoint(files):
+                    state['files']=files;self.save(state)
+                state['files'],model=fill_files(self.call_validated,state['goal'],state['plan'],
+                                                (state.get('plan') or {}).get('files'),state.get('files') or [],
+                                                small,batch,
+                                                lambda data:validate_files(data.get('files') if isinstance(data,dict) else data),
+                                                on_batch=_checkpoint)
                 state['stage']='tester';self.event(state,'developer',f'Generated {len(state["files"])} files',model)
             elif stage=='tester':
                 state['checks']=static_checks(state['files']);bad=[c for c in state['checks'] if not c['ok']]
@@ -266,11 +353,21 @@ class AgentWorkflow:
                 self.event(state,'tester',f'Static syntax checks: {len(state["checks"])}; errors: {len(bad)}. Code not executed.')
             elif stage=='debugger':
                 ctx=json.dumps({'goal':state['goal'],'files':state['files'],'errors':[x for x in state['checks'] if not x['ok']]},ensure_ascii=False)
+                previous={f['path']:f for f in state['files']}
+                broken=sorted({c['path'] for c in state['checks'] if not c['ok'] and c.get('path')})
                 def valid_repair(data):
                     revised=validate_files(data.get('files') if isinstance(data,dict) else None)
-                    if not {f['path'] for f in state['files']}.issubset({f['path'] for f in revised}):raise WorkflowError('Repair would delete project files')
-                    return revised
-                state['files'],model=self.call_validated('debugger',json_only+' Return {"files":[{"path":"...","content":"full text"}]}. Include all project files, correct listed syntax errors; code was not executed.',ctx,valid_repair)
+                    if not {f['path'] for f in revised}.issubset(previous):raise WorkflowError('Repair would delete project files')
+                    if broken and not set(broken).issubset({f['path'] for f in revised}):raise WorkflowError('Repair must cover all broken files')
+                    merged=dict(previous)
+                    for f in revised:merged[f['path']]=f
+                    return [merged[p] for p in previous]
+                prompt=json_only+' Return {"files":[{"path":"...","content":"full text"}]}. Correct the listed errors; code was not executed. '
+                if len(state['files'])<=BATCH_THRESHOLD:
+                    prompt+='Include all project files.'
+                else:
+                    prompt+='Return ONLY the changed files: '+', '.join(broken[:8] or ['files that must change'])+' (full new content each; never delete or add paths).'
+                state['files'],model=self.call_validated('debugger',prompt,ctx,valid_repair)
                 state['repairs']+=1;state['stage']='tester';self.event(state,'debugger',f'Applied proposed repair {state["repairs"]}; rechecking',model)
             elif stage=='reviewer':
                 ctx=json.dumps({'goal':state['goal'],'architecture':state['plan'],'files':state['files'],'checks':state['checks']},ensure_ascii=False)

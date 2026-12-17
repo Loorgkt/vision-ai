@@ -70,16 +70,25 @@ class AppStudio:
         json_only = 'Return only a valid JSON object, no markdown or comments.'
 
         plan, model = self._validated('architect',
-            json_only + ' Shape: {"summary":"...","steps":["..."]}. At most 6 steps. Never claim code ran.',
+            json_only + ' Shape: {"summary":"...","steps":["..."]}. At most 6 steps. Never claim code ran. '
+            'For a project with more than 8 files ALSO include "files": ["relative/path", ...] listing every planned file path.',
             state['goal'], self._valid_plan)
         state['plan'] = plan
         _events_note(state, 'architect', 'Architecture received', model)
 
-        files, model = self._validated('developer',
-            json_only + ' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY: '
+        small_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY: '
             'app.py (entry, optional --port argument, binds 127.0.0.1), test_app.py or test_*.py (stdlib unittest, '
-            'no dependencies, import the app module). No secrets; never claim tests ran.',
-            json.dumps({'goal': state['goal'], 'architecture': plan}, ensure_ascii=False), self._valid_files)
+            'no dependencies, import the app module). No secrets; never claim tests ran.')
+        batch_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY the files '
+            'in "generate_only" — exactly those paths, complete contents, no others; modules listed in "files_done" '
+            'already exist, import them by exact path. The full project must include an app.py entry and test_*.py '
+            'tests. No secrets; never claim tests ran. Plain JSON escaping; keep each file under 250 lines.')
+        files, model = aw.fill_files(
+            lambda role, system, user, validate: self._validated(role, system, user, validate),
+            state['goal'], plan, plan.get('files'), [],
+            small_prompt, batch_prompt,
+            self._valid_files)
+        self._check_kind_rules(files)
         state['files'] = files
         _events_note(state, 'developer', f'Generated {len(files)} files', model)
 
@@ -108,20 +117,18 @@ class AppStudio:
 
     @staticmethod
     def _valid_plan(data):
-        if (not isinstance(data, dict) or not isinstance(data.get('summary'), str) or len(data['summary']) > 5000
-                or not isinstance(data.get('steps'), list) or not 1 <= len(data['steps']) <= 6
-                or any(not isinstance(x, str) or len(x) > 1000 for x in data['steps'])):
-            raise StudioError('Invalid architecture')
-        return data
+        return aw.normalize_plan(data)
 
     @staticmethod
     def _valid_files(data):
-        files = aw.validate_files(data.get('files') if isinstance(data, dict) else None)
+        return aw.validate_files(data.get('files') if isinstance(data, dict) else data)
+
+    @staticmethod
+    def _check_kind_rules(files):
         if not any(f['path'].endswith('.py') for f in files):
             raise StudioError('Project must contain python files')
         if not any(Path(f['path']).name.startswith('test_') and f['path'].endswith('.py') for f in files):
             raise StudioError('Project must contain test_*.py unit tests')
-        return files
 
     def _write_files(self, state, files):
         project_dir = self.work_root / 'project'
@@ -153,8 +160,13 @@ class AppStudio:
                 break
             failure = {'round': round_index + 1, 'exit_code': result.exit_code,
                        'stdout': result.stdout[-6000:], 'stderr': result.stderr[-6000:]}
+            if len(state['files']) <= aw.BATCH_THRESHOLD:
+                repair_prompt = ('Return only {"files":[{"path":"...","content":"full text"}]} with ALL project files. ')
+            else:
+                repair_prompt = ('Return only {"files":[{"path":"...","content":"full text"}]} with ONLY the files you '
+                    'must change (subset of project paths, full new content each; never delete or add paths). ')
             revised, model = self._validated('debugger',
-                'Return only {"files":[{"path":"...","content":"full text"}]} with ALL project files. '
+                repair_prompt +
                 'The REAL unittest run failed (output attached). Fix the code so tests pass. '
                 'Never modify the tests to hide failures unless a test itself is wrong. Code was executed in a limited environment.',
                 json.dumps({'goal': state['goal'], 'files': state['files'], 'real_test_failure': failure},
@@ -168,10 +180,14 @@ class AppStudio:
 
     @staticmethod
     def _valid_repair(data, previous):
+        prev = {f['path']: f for f in previous}
         revised = aw.validate_files(data.get('files') if isinstance(data, dict) else None)
-        if not {f['path'] for f in previous}.issubset({f['path'] for f in revised}):
+        if not {f['path'] for f in revised}.issubset(prev):
             raise StudioError('Repair would delete project files')
-        return revised
+        merged = dict(prev)
+        for f in revised:
+            merged[f['path']] = f
+        return [merged[p] for p in prev]
 
     def _launch_and_probe(self, state):
         project_dir = self.work_root / 'project'
