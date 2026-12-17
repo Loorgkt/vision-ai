@@ -167,7 +167,12 @@ class Store:
     def __init__(self, directory):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        os.chmod(self.directory, 0o700)
+        try:
+            os.chmod(self.directory, 0o700)
+        except OSError:
+            # Platform-mounted volumes (e.g. Railway) can be owned by another
+            # user; writable access is what matters, not the mode bits.
+            pass
         self.lockfile = open(self.directory / 'worker.lock', 'a+')
         try:
             fcntl.flock(self.lockfile, fcntl.LOCK_EX | fcntl.LOCK_NB)

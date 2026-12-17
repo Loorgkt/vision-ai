@@ -6,8 +6,10 @@ WORKDIR /app
 COPY backend/ /app/backend/
 COPY sandbox/ /app/sandbox/
 
+# NOTE: the container runs as root on purpose — platform volume mounts
+# (e.g. Railway /data) are root-owned and the process must be able to
+# create the SQLite store there. Untrusted execution stays disabled.
 RUN mkdir -p /data && chown -R vision:vision /data /app
-USER vision
 ENV PYTHONUNBUFFERED=1
 
 # Baked defaults so the service runs with zero configuration.
