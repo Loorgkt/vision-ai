@@ -71,9 +71,14 @@ class FreeModelGateway:
         start=self._rot%len(self.models);self._rot=(start+1)%len(self.models)
         for model in self.models[start:]+self.models[:start]:
             for attempt in range(self.attempts):
-                budget=12000 if role in ('developer','debugger') else 6000
+                budget=16000 if role in ('developer','debugger') else 6000
                 body={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],
                       'stream':False,'max_tokens':budget}
+                if role in ('developer','debugger'):
+                    # Reasoning models otherwise spend most of the output budget on
+                    # reasoning_content and truncate the actual code; 'low' keeps the
+                    # budget for content (verified against the provider catalog).
+                    body['reasoning_effort']='low'
                 req=urllib.request.Request(BASE+'/chat/completions',data=json.dumps(body,ensure_ascii=False).encode(),
                     headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
                 call_timeout=self.timeout if role in ('architect','reviewer') else self.timeout*2
