@@ -210,9 +210,9 @@ class AgentWorkflow:
         if state['stage'] not in ('architect','developer'):validate_files(state.get('files'))
         return self.run(state)
     def call_validated(self,role,system,user,validate):
-        # One corrective retry covers bad content (invalid/truncated JSON, malformed
+        # Corrective retries cover bad content (invalid/truncated JSON, malformed
         # shapes). Transport errors (429, timeouts) propagate without this retry.
-        for attempt in range(2):
+        for attempt in range(3):
             text=None
             try:
                 text,model=self.gateway.complete(role,system,user)
@@ -223,10 +223,11 @@ class AgentWorkflow:
                     return validate(parse_json(text)),model
                 except WorkflowError as error:
                     content_error=error
-            if attempt==0:
+            if attempt<2:
                 user=(user+'\n\nYour previous reply was not valid for this step: '
                       +str(content_error)[:120]+'. Return ONLY the requested JSON object, '
-                      'compact, with real newlines in code; reduce file size if truncated.')
+                      'compact, with real newlines in code and plain JSON escaping '
+                      '(no double-escaped quotes); reduce file size if truncated.')
                 continue
             raise WorkflowError(f'{content_error} in {role} response') from content_error
 

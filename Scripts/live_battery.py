@@ -55,16 +55,22 @@ def _open(req, timeout):
 
 
 def request(method, path, body=None, timeout=60):
-    try:
-        with raw_request(method, path, body, timeout) as resp:
-            payload = json.loads(resp.read().decode())
-            return resp.status, payload
-    except urllib.error.HTTPError as err:
+    last = None
+    for attempt in range(5):
         try:
-            payload = json.loads(err.read().decode())
-        except Exception:
-            payload = {}
-        return err.code, payload
+            with raw_request(method, path, body, timeout) as resp:
+                payload = json.loads(resp.read().decode())
+                return resp.status, payload
+        except urllib.error.HTTPError as err:
+            try:
+                payload = json.loads(err.read().decode())
+            except Exception:
+                payload = {}
+            return err.code, payload
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as err:
+            last = err
+            time.sleep(5 + 10 * attempt)
+    raise RuntimeError('network unavailable: %r' % (last,))
 
 
 def wait_job(job_id, budget=660):
@@ -162,7 +168,7 @@ def main():
 
     # 7. agent_run smoke
     status, body = request('POST', '/jobs', {'kind': 'agent_run',
-                                             'payload': {'goal': 'Answer with the single word: ready',
+                                             'payload': {'goal': 'Create a tiny python module mathx.py with function add(a, b) and unittest tests in test_mathx.py',
                                                          'allow_external_model': True}})
     if status in (200, 202):
         job = wait_job(body['id'], 300)

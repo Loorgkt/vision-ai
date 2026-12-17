@@ -105,15 +105,17 @@ def test_model_garbage_gets_one_corrective_retry_then_succeeds(tmp_path):
     assert gateway.roles.count('architect')==2
     assert 'not valid for this step' in gateway.contexts['architect'][1]
 
-def test_invalid_json_twice_fails_with_role_context(tmp_path):
+def test_invalid_json_thrice_fails_with_role_context(tmp_path):
+    calls=[]
     class Never(FakeGateway):
         def complete(self,role,system,user):
             if role=='developer':
-                self.roles.append(role);return '```not json```','test-model'
+                calls.append(role);return '```not json```','test-model'
             return super().complete(role,system,user)
     path=tmp_path/'state.json'
     with pytest.raises(m.WorkflowError,match='developer response'):m.AgentWorkflow(Never(),path).start('Example')
     assert json.loads(path.read_text())['stage']=='developer'
+    assert len(calls)==3
 
 def test_parse_json_accepts_python_dict_literal_and_notes_truncation():
     assert m.parse_json("{'summary':'ok','steps':['one']}")['summary']=='ok'
