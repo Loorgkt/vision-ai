@@ -239,8 +239,20 @@ class AgentWorkflow:
             stage=state['stage']
             if stage=='architect':
                 def valid_plan(data):
-                    if not isinstance(data,dict) or not isinstance(data.get('summary'),str) or len(data['summary'])>5000 or not isinstance(data.get('steps'),list) or not 1<=len(data['steps'])<=6 or any(not isinstance(x,str) or len(x)>1000 for x in data['steps']):raise WorkflowError('Invalid architecture')
-                    return data
+                    if not isinstance(data,dict):raise WorkflowError('Invalid architecture')
+                    summary=data.get('summary')
+                    if not isinstance(summary,str) or len(summary)>5000:raise WorkflowError('Invalid architecture')
+                    raw_steps=data.get('steps')
+                    steps=[]
+                    if isinstance(raw_steps,list):
+                        for item in raw_steps:
+                            if isinstance(item,str) and item.strip():steps.append(item.strip()[:1000])
+                            elif isinstance(item,dict):
+                                joined=' — '.join(str(v) for v in item.values() if isinstance(v,(str,int,float)))[:1000]
+                                if joined.strip():steps.append(joined)
+                            if len(steps)>=6:break
+                    if not 1<=len(steps):raise WorkflowError('Invalid architecture')
+                    return {'summary':summary,'steps':steps}
                 plan,model=self.call_validated('architect',json_only+' Shape: {"summary":"...","steps":["..."]}. At most 6 steps. Never claim code ran.',state['goal'],valid_plan)
                 state['plan']=plan;state['stage']='developer';self.event(state,'architect','Architecture received',model)
             elif stage=='developer':
