@@ -12,10 +12,10 @@ COPY sandbox/ /app/sandbox/
 RUN mkdir -p /data && chown -R vision:vision /data /app
 ENV PYTHONUNBUFFERED=1
 
-# Baked defaults so the service runs with zero configuration.
-# Platform variables with the same names override these if ever set.
-ENV VISION_BACKEND_TOKEN=031e0619cd1de4acf221404ea93773e0b9d45d15820527bd16905379083f5e7df0a5b995ab99aa6237a9f7487db0beaa \
-    VISION_ALLOWED_ORIGINS=https://loorgkt.github.io \
+# Non-secret defaults (overridable by platform variables). The secret
+# VISION_BACKEND_TOKEN is NEVER baked into the image — it is provided
+# only as a protected platform variable.
+ENV VISION_ALLOWED_ORIGINS=https://loorgkt.github.io \
     VISION_RATE_LIMIT=120
 VOLUME ["/data"]
 EXPOSE 8766
