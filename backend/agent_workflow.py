@@ -71,7 +71,7 @@ class FreeModelGateway:
         start=self._rot%len(self.models);self._rot=(start+1)%len(self.models)
         for model in self.models[start:]+self.models[:start]:
             for attempt in range(self.attempts):
-                budget=8000 if role in ('developer','debugger') else 3000
+                budget=12000 if role in ('developer','debugger') else 6000
                 body={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],
                       'stream':False,'max_tokens':budget}
                 req=urllib.request.Request(BASE+'/chat/completions',data=json.dumps(body,ensure_ascii=False).encode(),
@@ -81,7 +81,7 @@ class FreeModelGateway:
                     with self.opener.open(req,timeout=call_timeout) as response: raw=response.read(1_000_001)
                     if len(raw)>1_000_000: raise WorkflowError('Model response too large')
                     parsed=json.loads(raw);choice=parsed['choices'][0];text=choice['message']['content']
-                    if choice.get('finish_reason')=='length':
+                    if choice.get('finish_reason') in ('length','max_tokens'):
                         raise ModelOutputError('Model response truncated at token budget')
                     if not isinstance(text,str) or not text.strip(): raise ModelOutputError('Model returned empty content')
                     if len(text)>180_000: raise ModelOutputError('Model output too large')
@@ -240,7 +240,7 @@ class AgentWorkflow:
                 state['plan']=plan;state['stage']='developer';self.event(state,'architect','Architecture received',model)
             elif stage=='developer':
                 ctx=json.dumps({'goal':state['goal'],'architecture':state['plan']},ensure_ascii=False)
-                state['files'],model=self.call_validated('developer',json_only+' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. No secrets, never claim tests ran.',ctx,lambda data:validate_files(data.get('files') if isinstance(data,dict) else None))
+                state['files'],model=self.call_validated('developer',json_only+' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. No secrets, never claim tests ran. Keep the project compact: typically 3-6 files, each under 150 lines; small modules beat one huge file.',ctx,lambda data:validate_files(data.get('files') if isinstance(data,dict) else None))
                 state['stage']='tester';self.event(state,'developer',f'Generated {len(state["files"])} files',model)
             elif stage=='tester':
                 state['checks']=static_checks(state['files']);bad=[c for c in state['checks'] if not c['ok']]
