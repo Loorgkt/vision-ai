@@ -59,22 +59,36 @@ TEMPLATES = {
                 'unittest tests in test_*.py. No external packages, no network in tests. '
                 'Tests must be hermetic and re-runnable: use tempfile for all file state (never write into the '
                 'project directory) and make every test pass repeatedly and in any order.'),
-    'site': ('Create a self-contained static website: index.html with inline CSS/JS (no external '
-             'CDN or fonts — the site must work offline), a clear <title> and useful content.'),
+    'site': ('Create a self-contained static website of at least 3 pages (index.html plus two more '
+             'e.g. about.html, contact.html) with shared inline CSS/JS (no external CDN or fonts — the '
+             'site must work offline). Every page: <title>, charset meta, viewport meta, and a nav bar '
+             'whose relative links (href="about.html") resolve to the actual pages. Responsive: include '
+             '@media rules so the layout works on a 375px phone width.'),
     'game': ('Create a single-file HTML5 game in index.html with inline CSS/JS (no external CDN): '
-             'a <canvas>, keyboard and touch controls, score display, restart. Must work offline.'),
+             'a <canvas>, keyboard AND touch controls (touch must change the same game state as keys), '
+             'score display that updates the DOM during play, and a restart control. Game state must '
+             'change on input and the game must work offline.'),
     'telegram_bot': ('Create a Telegram bot in bot.py using ONLY the python stdlib (urllib) against the '
-                     'Bot API. It MUST accept --once (process pending updates then exit 0), --api-base '
+                     'Bot API. It MUST accept --once (process ALL pending updates then exit 0), --api-base '
                      '(default https://api.telegram.org) and read BOT_TOKEN from the environment '
-                     '(or --token). In --once mode: call getUpdates with timeout 0; reply to /ping with '
-                     'sendMessage text "pong"; reply to any other text with "echo: <text>". '
-                     'Long polling only in default loop mode. No external packages.'),
-    'roblox': ('Create a Roblox experience project: default.project.json (Rojo layout) and Luau scripts '
+                     '(or --token). In --once mode: call getUpdates with timeout 0 and handle every update: '
+                     '(1) text /ping -> sendMessage \"pong\"; (2) any other text -> sendMessage \"echo: <text>\"; '
+                     '(3) a message containing a \"photo\" field -> sendMessage \"photo: <caption or ok>\"; '
+                     '(4) text /menu -> sendMessage \"menu\" with reply_markup containing inline_keyboard '
+                     '[[{\"text\":\"Press\",\"callback_data\":\"press\"}]]; (5) a callback_query -> answerCallbackQuery '
+                     'that callback_query id with text \"pressed\". Long polling only in default loop mode. '
+                     'No external packages.'),
+
+    'roblox': ('Create a Roblox experience project: default.project.json (Rojo layout: a "tree" whose '
+               '$path entries MUST reference the real project paths you create) and Luau scripts '
                '(src/server/*.server.luau, src/client/*.client.luau) implementing a small interactive '
-               'gameplay (e.g. spawn pad that awards points). It cannot be executed here; make it '
+               'gameplay (e.g. spawn pad that awards points). Luau syntax must be balanced '
+               '(function/if/for/while blocks closed with end). It cannot be executed here; make it '
                'complete and consistent for Roblox Studio.'),
-    'video': ('Create a short video project export: video-plan.json ({"duration_seconds":number,'
-              '"scenes":[{"text":str,"duration_seconds":number}]}) and script.md (narration). '
+
+    'video': ('Create a short video project export: video-plan.json ({\"duration_seconds\":number,'
+              '\"scenes\":[{\"text\":str,\"duration_seconds\":number,\"caption\":str}]}) where scene '
+              'durations sum to duration_seconds, and script.md (narration). '
               'It cannot be rendered here; make the plan complete and consistent.'),
 }
 
@@ -89,7 +103,12 @@ class MockTelegram:
     def __init__(self):
         self.sent = []
         self.updates_consumed = 0
-        self.pending = [{'update_id': 1, 'message': {'message_id': 1, 'chat': {'id': 42}, 'text': '/ping'}}]
+        self.pending = [
+            {'update_id': 1, 'message': {'message_id': 1, 'chat': {'id': 42}, 'text': '/ping'}},
+            {'update_id': 2, 'message': {'message_id': 2, 'chat': {'id': 42}, 'photo': [{'file_id': 'p1'}], 'caption': 'nice'}},
+            {'update_id': 3, 'message': {'message_id': 3, 'chat': {'id': 42}, 'text': '/menu'}},
+            {'update_id': 4, 'callback_query': {'id': 'cb-1', 'from': {'id': 7}, 'chat_instance': 'ci', 'data': 'press'}},
+        ]
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -111,12 +130,19 @@ class MockTelegram:
                 if parts.path.endswith('sendMessage'):
                     outer.sent.append({'path': 'sendMessage', 'body': merged})
                     result = {'message_id': 99, 'chat': {'id': merged.get('chat_id')}, 'text': merged.get('text')}
+                    if merged.get('reply_markup'):
+                        result['reply_markup'] = merged.get('reply_markup')
+                elif parts.path.endswith('sendPhoto'):
+                    outer.sent.append({'path': 'sendPhoto', 'body': merged})
+                    result = {'message_id': 100, 'chat': {'id': merged.get('chat_id')}}
+                elif parts.path.endswith('answerCallbackQuery'):
+                    outer.sent.append({'path': 'answerCallbackQuery', 'body': merged})
+                    result = True
                 elif parts.path.endswith('getUpdates'):
-                    if outer.pending:
-                        outer.updates_consumed += 1
-                        result = [outer.pending.pop(0)]
-                    else:
-                        result = []
+                    batch = outer.pending[:100]
+                    outer.pending = outer.pending[100:]
+                    outer.updates_consumed += len(batch)
+                    result = batch
                 else:
                     outer.sent.append({'path': parts.path, 'body': merged})
                     result = {}
@@ -188,7 +214,23 @@ class CreatorStudio(AppStudio):
             'telegram_bot': self._check_telegram_bot,
             'roblox': self._check_static, 'video': self._check_static,
         }[self.kind]
-        return checker(project_dir)
+        checks = checker(project_dir)
+        # R7: deep per-kind checklist joins the real checks (and the repair loop).
+        try:
+            import creators_deep
+        except ImportError:
+            import importlib.util as _il
+            spec = _il.spec_from_file_location('creators_deep', Path(__file__).resolve().parent / 'creators_deep.py')
+            creators_deep = _il.module_from_spec(spec)
+            spec.loader.exec_module(creators_deep)
+        deep = creators_deep.DEEP_CHECKS.get(self.kind)
+        if deep is not None:
+            try:
+                checks = checks + deep(state['files'])
+            except Exception as error:  # noqa: BLE001 - honest failure, repairable
+                checks.append({'check': 'deep:%s' % self.kind, 'ok': False,
+                               'detail': 'deep checks crashed: %s: %s' % (type(error).__name__, error)})
+        return checks
 
     def _check_program(self, project_dir):
         result = self._run_tests(project_dir)
@@ -263,6 +305,21 @@ class CreatorStudio(AppStudio):
                            'output_tail': (result.stderr or result.stdout)[-3000:]})
             checks.append({'check': 'bot_replied_pong', 'ok': answered,
                            'detail': {'updates_consumed': mock.updates_consumed, 'sent': mock.sent[:5]}})
+            # R7 extended protocol: photo -> reply, /menu -> inline keyboard, callback -> answer.
+            photo_ok = any(m.get('path') == 'sendMessage' and 'photo' in str(m.get('body', {}).get('text', '')).lower()
+                           for m in mock.sent)
+            checks.append({'check': 'bot_handles_photo', 'ok': photo_ok,
+                           'detail': {'sent': [m.get('path') for m in mock.sent]}})
+            menu_markup = None
+            for m in mock.sent:
+                body = m.get('body', {})
+                if m.get('path') == 'sendMessage' and body.get('reply_markup'):
+                    menu_markup = body['reply_markup']
+            checks.append({'check': 'bot_inline_keyboard', 'ok': menu_markup is not None,
+                           'detail': {'reply_markup': menu_markup}})
+            callback_ok = any(m.get('path') == 'answerCallbackQuery' for m in mock.sent)
+            checks.append({'check': 'bot_answers_callback', 'ok': callback_ok,
+                           'detail': {'sent': [m.get('path') for m in mock.sent]}})
         return checks
 
     def _check_static(self, project_dir):
