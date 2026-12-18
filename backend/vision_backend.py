@@ -80,7 +80,7 @@ def validate_agent_run(payload):
 
 
 STUDIO_KINDS = ('app', 'program', 'site', 'game', 'telegram_bot', 'roblox', 'video',
-               'godot', 'unity', 'unreal')
+               'godot', 'unity', 'unreal', 'ai_app', 'rag', 'agent_system')
 
 
 def validate_studio_run(payload):

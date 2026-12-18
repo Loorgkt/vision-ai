@@ -12,6 +12,7 @@ docs/sandbox-and-hosting-research.md). Never run code you have not approved.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import resource
 import shutil
@@ -93,7 +94,8 @@ def netns_supported():
 
 class RestrictedExecutor:
     def __init__(self, work_dir, *, cpu_seconds=5, wall_seconds=30, memory_mb=256,
-                 max_processes=24, max_output=200_000, file_size_mb=10, network='none'):
+                 max_processes=24, max_output=200_000, file_size_mb=10, network='none',
+                 extra_env=None):
         self.work_dir = Path(work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
         (self.work_dir / 'tmp').mkdir(exist_ok=True)
@@ -106,6 +108,17 @@ class RestrictedExecutor:
         if network not in ('none', 'host'):
             raise ValueError("network must be 'none' or 'host'")
         self.network = network
+        # Explicit probe configuration only: the caller's environment is never
+        # passed through. Keys must look like config, never like secrets of ours.
+        self.extra_env = {}
+        for key, value in (extra_env or {}).items():
+            if not isinstance(key, str) or not re.fullmatch(r'[A-Z_][A-Z0-9_]*', key):
+                raise ValueError('invalid extra_env key')
+            if key.startswith('VISION_'):
+                raise ValueError('VISION_ variables must never reach project code')
+            if not isinstance(value, str) or len(value) > 500:
+                raise ValueError('invalid extra_env value')
+            self.extra_env[key] = value
 
     def _limits(self):
         def setlimits():
@@ -157,6 +170,7 @@ class RestrictedExecutor:
         # Never pass a parent secret or the caller's environment to project code.
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.work_dir), 'TMPDIR': str(self.work_dir / 'tmp'),
                'LANG': 'C.UTF-8', 'PYTHONDONTWRITEBYTECODE': '1', 'LC_ALL': 'C.UTF-8'}
+        env.update(getattr(self, 'extra_env', {}))
         assert not any(k.startswith('VISION_') for k in env)
         return env
 

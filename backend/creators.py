@@ -35,7 +35,8 @@ import agent_workflow as aw  # noqa: E402
 from app_studio import AppStudio, StudioError, PYTHON, _events_note  # noqa: E402
 from restricted_executor import RestrictedExecutor  # noqa: E402
 
-KINDS = ('app', 'program', 'site', 'game', 'telegram_bot', 'roblox', 'video')
+KINDS = ('app', 'program', 'site', 'game', 'telegram_bot', 'roblox', 'video',
+         'godot', 'unity', 'unreal', 'ai_app', 'rag', 'agent_system')
 
 
 def _load_engines():
@@ -59,6 +60,7 @@ def _trim(obj, limit=1500):
         return {k: _trim(v, limit) for k, v in obj.items()}
     return obj
 STATIC_ONLY_KINDS = ('roblox', 'video', 'godot', 'unity', 'unreal')
+AI_KINDS = ('ai_app', 'rag', 'agent_system')
 
 TEMPLATES = {
     'app': ('Create a python application with an HTTP server entry app.py '
@@ -120,6 +122,28 @@ TEMPLATES = {
                'C++ source files (a .h and a .cpp) forming a gameplay class; #include paths must '
                'reference files that exist in the project. It cannot be executed here; make it '
                'complete and consistent for Unreal Engine.'),
+    'ai_app': ('Create a python stdlib AI chat service (no external packages): app.py HTTP server '
+               'with POST /chat that proxies an OpenAI-compatible /chat/completions API configured '
+               'ONLY via environment variables AI_BASE_URL and AI_API_KEY (never hardcode secrets), '
+               'accepting --port to choose the listen port (bind 127.0.0.1), '
+               'streams the SSE/JSON response through to the client, and returns honest errors when '
+               'the upstream fails. test_*.py MUST start a local mock upstream with http.server and '
+               'verify the proxied protocol end to end (request forwarded, response streamed back, '
+               'key sent as Bearer). Tests must use tempfile for state and bind sockets to port 0.'),
+    'rag': ('Create a python stdlib RAG (retrieval) pipeline (no external packages): indexer.py '
+            'builds a TF-IDF-like index over docs/*.md, retriever.py returns top-k chunks for a '
+            'query, composer.py builds a grounded prompt quoting the retrieved chunks, cli.py runs '
+            'a query end to end. test_*.py with fixture documents prove the right chunks are '
+            'retrieved for factual questions and the composed prompt quotes them verbatim. '
+            'Tests hermetic (tempfile), no network, no external packages.'),
+    'agent_system': ('Create a python stdlib tool-calling agent loop (no external packages): agent.py '
+                     'runs a bounded loop (max 8 steps) of model -> tool call -> observation -> final '
+                     'answer; tools.py implements a calculator and a doc-search tool behind a JSON '
+                     'tool protocol; the model is an injectable interface. test_*.py drive the loop '
+                     'with a scripted mock model (no network) and verify: tool calls are executed and '
+                     'their results incorporated, the loop terminates at the step bound, and the final '
+                     'answer cites tool output. Never execute arbitrary code from tool output. '
+                     'Tests hermetic (tempfile), no network, no external packages.'),
 }
 
 
@@ -200,6 +224,62 @@ class MockTelegram:
         self.server.server_close()
 
 
+class MockLLM:
+    """Fixed trusted stand-in for an OpenAI-compatible /chat/completions API.
+
+    Used only to verify generated AI services end to end; it never contacts any
+    real model provider. Records the Authorization header it received.
+    """
+
+    def __init__(self):
+        self.requests = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get('Content-Length', 0))
+                raw = self.rfile.read(length)
+                try:
+                    payload = json.loads(raw) if raw else {}
+                except ValueError:
+                    payload = {}
+                outer.requests.append({'auth': self.headers.get('Authorization', ''),
+                                       'body': payload})
+                stream = bool(payload.get('stream'))
+                if stream:
+                    body = ('data: {"choices":[{"delta":{"content":"mock-answer"}}]}\n\n'
+                            'data: [DONE]\n\n').encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/event-stream')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    body = json.dumps({'choices': [{'message': {'content': 'mock-answer'}}]}).encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            self.port = probe.getsockname()[1]
+        self.server = ThreadingHTTPServer(('127.0.0.1', self.port), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class CreatorStudio(AppStudio):
     def __init__(self, kind, gateway, work_root, executor_factory=None, max_repairs=2):
         if kind not in KINDS:
@@ -244,6 +324,7 @@ class CreatorStudio(AppStudio):
             'telegram_bot': self._check_telegram_bot,
             'roblox': self._check_static, 'video': self._check_static,
             'godot': self._check_static, 'unity': self._check_static, 'unreal': self._check_static,
+            'ai_app': self._check_ai_app, 'rag': self._check_program, 'agent_system': self._check_program,
         }[self.kind]
         checks = checker(project_dir)
         # R7: deep per-kind checklist joins the real checks (and the repair loop).
@@ -359,6 +440,60 @@ class CreatorStudio(AppStudio):
             checks.append({'check': 'bot_answers_callback', 'ok': callback_ok,
                            'detail': {'sent': [m.get('path') for m in mock.sent]}})
         return checks
+
+    def _check_ai_app(self, project_dir):
+        # The proxy tests speak HTTP over loopback (like the telegram mock), so
+        # they run with host networking; everything else stays as strict as ever.
+        host_executor = RestrictedExecutor(project_dir, cpu_seconds=30, wall_seconds=60,
+                                           memory_mb=192, network='host')
+        result = host_executor.run(self.test_argv())
+        checks = [{'check': 'unittest', 'ok': result.exit_code == 0 and not result.timed_out,
+                   **result.as_dict()}]
+        if not checks[0]['ok']:
+            return checks
+        # R9: real proxy protocol check — the generated service must forward the
+        # request to the configured upstream and stream the answer back.
+        checks.append(self._probe_chat_proxy(project_dir))
+        return checks
+
+    def _probe_chat_proxy(self, project_dir):
+        with MockLLM() as mock:
+            with socket.socket() as probe:
+                probe.bind(('127.0.0.1', 0))
+                port = probe.getsockname()[1]
+            executor = RestrictedExecutor(project_dir, cpu_seconds=30, memory_mb=128, network='host',
+                                          extra_env={'AI_BASE_URL': f'http://127.0.0.1:{mock.port}',
+                                                     'AI_API_KEY': 'probe-key'})
+            proc = executor.spawn([PYTHON, 'app.py', '--port', str(port)])
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            detail = {}
+            try:
+                ok_started = False
+                for _ in range(30):
+                    time.sleep(0.2)
+                    if proc.exited():
+                        detail = {'error': 'service exited early'}
+                        break
+                    try:
+                        body = json.dumps({'model': 'mock', 'messages': [{'role': 'user', 'content': 'hi'}],
+                                           'stream': False}).encode()
+                        req = urllib.request.Request(f'http://127.0.0.1:{port}/chat', data=body,
+                                                     headers={'Content-Type': 'application/json'}, method='POST')
+                        with opener.open(req, timeout=10) as response:
+                            payload = response.read(200_000).decode('utf-8', errors='replace')
+                        ok_started = True
+                        detail = {'status': response.status, 'answer_seen': 'mock-answer' in payload,
+                                  'bytes': len(payload)}
+                        break
+                    except Exception as error:  # noqa: BLE001
+                        detail = {'error': f'{type(error).__name__}: {error}'}
+                forwarded = bool(mock.requests)
+                bearer_ok = forwarded and mock.requests[0].get('auth', '').startswith('Bearer probe-key')
+                ok = ok_started and detail.get('answer_seen') and forwarded and bearer_ok
+                detail.update({'forwarded': forwarded, 'bearer_sent': bearer_ok})
+            finally:
+                proc.terminate()
+        return {'check': 'ai_proxy_protocol', 'ok': ok, 'detail': detail}
 
     def _check_static(self, project_dir):
         checks = []
