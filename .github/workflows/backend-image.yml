@@ -6,6 +6,7 @@ on:
     paths:
       - 'backend/**'
       - 'sandbox/**'
+      - 'tests-backend/**'
       - 'Dockerfile'
       - '.github/workflows/backend-image.yml'
   workflow_dispatch:
