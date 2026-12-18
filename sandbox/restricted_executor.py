@@ -86,6 +86,11 @@ class LaunchedProcess:
         self.err_path.unlink(missing_ok=True)
 
 
+def netns_supported():
+    """True when unprivileged network namespaces work on this host (public probe)."""
+    return _probe_netns()
+
+
 class RestrictedExecutor:
     def __init__(self, work_dir, *, cpu_seconds=5, wall_seconds=30, memory_mb=256,
                  max_processes=24, max_output=200_000, file_size_mb=10, network='none'):

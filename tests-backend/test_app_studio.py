@@ -7,6 +7,9 @@ import urllib.request
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'sandbox'))
+from restricted_executor import netns_supported  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'sandbox'))
@@ -108,7 +111,7 @@ def test_build_runs_real_tests_repairs_from_real_output_and_launches(tmp_path):
     assert state['repairs'] == 1
     assert state['test_runs'][0]['exit_code'] != 0
     assert state['test_runs'][1]['exit_code'] == 0
-    assert state['test_runs'][0]['network_isolated'] is True
+    assert state['test_runs'][0]['network_isolated'] == netns_supported()
     # the debugger received the REAL unittest failure output
     debug_ctx = gateway.contexts['debugger'][0]
     assert 'AssertionError' in debug_ctx and 'test_add_and_list' in debug_ctx

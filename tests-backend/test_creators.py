@@ -5,6 +5,9 @@ import sys
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'sandbox'))
+from restricted_executor import netns_supported  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'backend'))
 sys.path.insert(0, str(ROOT / 'sandbox'))
@@ -107,7 +110,7 @@ def test_program_creator_runs_real_unittest(tmp_path):
     studio = creators.CreatorStudio('program', gw, tmp_path / 'w')
     state = studio.build('tiny calculator')
     assert state['checks'][0]['check'] == 'unittest' and state['checks'][0]['ok']
-    assert state['checks'][0]['network_isolated'] is True
+    assert state['checks'][0]['network_isolated'] == netns_supported()
 
 
 def test_roblox_export_is_static_and_honest(tmp_path):

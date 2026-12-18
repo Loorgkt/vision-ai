@@ -210,6 +210,7 @@ class AppStudio:
         executor = RestrictedExecutor(project_dir, cpu_seconds=30, memory_mb=256,
                                       max_processes=32, network='host')
         proc = executor.spawn([PYTHON, entry, '--port', str(port)])
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             report = {'entry': entry, 'port': port}
             last_error = None
@@ -220,7 +221,7 @@ class AppStudio:
                     last_error = f'server exited early: {(err or out)[-400:]}'
                     break
                 try:
-                    with urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=2) as response:
+                    with opener.open(f'http://127.0.0.1:{port}/health', timeout=2) as response:
                         report['health'] = response.status
                         report['health_body'] = response.read(2000).decode('utf-8', errors='replace')
                     break

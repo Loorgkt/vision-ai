@@ -228,6 +228,7 @@ class CreatorStudio(AppStudio):
             port = probe.getsockname()[1]
         executor = RestrictedExecutor(project_dir, cpu_seconds=30, memory_mb=128, network='host')
         proc = executor.spawn([PYTHON, '-m', 'http.server', str(port), '--bind', '127.0.0.1'])
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             detail = {}
             for _ in range(30):
@@ -235,7 +236,7 @@ class CreatorStudio(AppStudio):
                 if proc.exited():
                     break
                 try:
-                    with urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=2) as response:
+                    with opener.open(f'http://127.0.0.1:{port}/', timeout=2) as response:
                         body = response.read(200_000).decode('utf-8', errors='replace')
                         detail = {'status': response.status, 'has_title': '<title' in body.lower(),
                                   'bytes': len(body)}
