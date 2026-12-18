@@ -164,3 +164,25 @@ def test_deep_program_entry_and_imports():
     assert not checks_ok(checks, 'deep:program:imports_resolve')
     checks = deep.deep_program(good[1:])
     assert not checks_ok(checks, 'deep:program:entry_point')
+
+
+def test_deep_roblox_accepts_place_tree():
+    files = {'default.project.json': json.dumps({
+        "name": "Game", "place": {"tree": {
+            "Server": {"$path": "src/server/server.luau", "$type": "script"},
+            "Client": {"$path": "src/client/client.luau", "$type": "script"}}}}),
+        'src/server/server.luau': 'print("server")',
+        'src/client/client.luau': 'print("client")'}
+    checks = deep.deep_roblox([{'path': p, 'content': c} for p, c in files.items()])
+    ok = {c['check']: c for c in checks}
+    assert ok['deep:roblox:rojo_structure']['ok'], ok['deep:roblox:rojo_structure']
+
+
+def test_deep_roblox_missing_path_reported():
+    files = {'default.project.json': json.dumps(
+        {"name": "Game", "tree": {"Server": {"$path": "src/missing.luau"}}})}
+    checks = deep.deep_roblox([{'path': p, 'content': c} for p, c in files.items()])
+    ok = {c['check']: c for c in checks}
+    detail = ok['deep:roblox:rojo_structure']['detail']
+    assert not ok['deep:roblox:rojo_structure']['ok']
+    assert detail['missing'] == ['src/missing.luau']

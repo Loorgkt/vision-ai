@@ -87,7 +87,9 @@ def deep_roblox(files):
     if 'default.project.json' in fm:
         try:
             plan = json.loads(fm['default.project.json'])
-            tree = plan.get('tree', {})
+            # Rojo plans put the tree at the top level (classic) or under
+            # "place" (newer schema) — accept both.
+            tree = plan.get('tree') or (plan.get('place') or {}).get('tree') or {}
             refs = []
 
             def walk(node, parent_path):
