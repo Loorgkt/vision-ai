@@ -325,13 +325,13 @@ class CreatorStudio(AppStudio):
         return state
 
     def _checks_with_repair(self, state):
-        repair_budget = self.max_repairs + (1 if len(state['files']) > 8 else 0)
-        for round_index in range(repair_budget + 1):
+        for round_index in range(5):
             checks = self.run_checks(state)
             state.setdefault('check_rounds', []).append(checks)
             if all(c['ok'] for c in checks):
                 return checks
             failure = [c for c in checks if not c['ok']]
+            repair_budget = self.max_repairs + (1 if len(state['files']) > 8 else 0)
             if state['repairs'] >= repair_budget or self.kind in STATIC_ONLY_KINDS:
                 return checks
             revised, model = self._validated('debugger',

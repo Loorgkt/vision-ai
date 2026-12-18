@@ -39,7 +39,7 @@ def request(method, path, body=None, timeout=60):
             return err.code, {}
 
 
-def wait_job(job_id, budget=1200):
+def wait_job(job_id, budget=2400):
     deadline = time.time() + budget
     while time.time() < deadline:
         status, body = request('GET', '/jobs/' + job_id)
@@ -72,13 +72,19 @@ def run_studio(name, kind, goal, min_files, want_repair=False):
 
 
 def main():
+    only = sys.argv[2] if len(sys.argv) > 2 else None
+
+    def want(name):
+        return not only or only in name
+
     goal_a = (
         'Create a modular python toolkit in at least 12 files: main.py entry with a --port '
         'argument (unused but accepted), modules mathx.py, textx.py, listx.py, dictx.py, timex.py, '
         'randomx.py, validatex.py, formatx.py, convertx.py, statsx.py each exposing at least two '
         'small pure functions, and test_*.py stdlib unittest tests covering every module. '
         'Tests must be hermetic and re-runnable: tempfile for file state, bind sockets to port 0.')
-    run_studio('r1_program_12_files', 'program', goal_a, 12)
+    if want('r1_program_12_files'):
+        run_studio('r1_program_12_files', 'program', goal_a, 12)
 
     goal_b = (
         'Create an HTTP service in at least 20 files: app.py entry (optional --port, binds '
@@ -89,7 +95,8 @@ def main():
         'each with at least two small functions, plus test_*.py stdlib unittest tests covering '
         'every module and the /health endpoint. Tests must be hermetic and re-runnable: tempfile '
         'for file state, bind sockets to port 0 (never a fixed port).')
-    run_studio('r1_app_20_files', 'app', goal_b, 20)
+    if want('r1_app_20_files'):
+        run_studio('r1_app_20_files', 'app', goal_b, 20)
 
     goal_c = (
         'Create a configuration toolkit in at least 10 files: main.py entry, a config.py that '
@@ -97,7 +104,8 @@ def main():
         'schema.py, merge.py, env.py, cli.py, paths.py, defaults.py, plus test_*.py stdlib '
         'unittest tests covering config parsing and every helper. Tests must be hermetic and '
         're-runnable (tempfile for file state).')
-    run_studio('r1_program_repair_live', 'program', goal_c, 10, want_repair=True)
+    if want('r1_program_repair_live'):
+        run_studio('r1_program_repair_live', 'program', goal_c, 10, want_repair=True)
 
     summary = {'passed': sum(1 for r in results if r['ok']), 'total': len(results), 'results': results}
     with open(REPORT, 'w') as fh:

@@ -151,8 +151,7 @@ class AppStudio:
     def _test_and_repair(self, state):
         project_dir = self._write_files(state, state['files'])
         runs = []
-        repair_budget = self.max_repairs + (1 if len(state['files']) > aw.BATCH_THRESHOLD else 0)
-        for round_index in range(repair_budget + 1):
+        for round_index in range(5):
             result = self._run_tests(project_dir)
             for delay in (4, 8):
                 combined = (result.stderr or '') + (result.stdout or '')
@@ -168,7 +167,7 @@ class AppStudio:
             _events_note(state, 'tester', f"Real unittest round {round_index + 1}: exit {result.exit_code}")
             if result.exit_code == 0 and not result.timed_out:
                 return runs, state['repairs']
-            if state['repairs'] >= repair_budget:
+            if state['repairs'] >= self.max_repairs + (1 if len(state['files']) > aw.BATCH_THRESHOLD else 0):
                 break
             failure = {'round': round_index + 1, 'exit_code': result.exit_code,
                        'stdout': result.stdout[-6000:], 'stderr': result.stderr[-6000:]}
