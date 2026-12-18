@@ -62,7 +62,10 @@ def main():
     record('platform_matrix_honest', ok, 'targets=%s ios_note=%r' % (sorted(by_target), ios.get('note', '')[:120]))
 
     # 2-4. engine projects on the live model
+    only = sys.argv[2] if len(sys.argv) > 2 else None
     for kind in ('godot', 'unity', 'unreal'):
+        if only and only not in kind:
+            continue
         status, body = request('POST', '/jobs', {'kind': 'studio_run', 'payload': {
             'kind': kind, 'goal': GOALS[kind],
             'allow_external_model': True, 'allow_trusted_execution': True}})

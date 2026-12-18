@@ -100,7 +100,8 @@ def run_kind(kind):
 
 def main():
     only = sys.argv[2] if len(sys.argv) > 2 else None
-    for kind in ('program', 'app', 'site', 'game', 'telegram_bot', 'roblox', 'video'):
+    for kind in ('program', 'app', 'site', 'game', 'telegram_bot', 'roblox', 'video',
+                 'ai_app', 'rag', 'agent_system'):
         if only and only not in kind:
             continue
         run_kind(kind)

@@ -65,3 +65,37 @@
   whitelist kind в POST /jobs (tool_run отклонялся).
 - ЖИВЬЁМ: 11/11 (r6_tools_live_report2.json) — инструменты, лимиты, честные отказы,
   job-отчёт, журнал, tool_checks в отчёте агента.
+
+## R7: глубокие проверки создателей (2026-12-18, 23bd1f8 + 8db1740)
+- ДОБАВЛЕНО: `backend/creators_deep.py` — глубокие проверки 7 видов (program: импорты и
+  call-graph; app: сборка workflow; site: навигация/доступность/375px; game: playability-
+  правила; telegram_bot: 5-апдейтный MockTelegram-сценарий; roblox: Rojo-дерево и
+  luau-баланс; video: сцены/тайминги/narration). Repair подключён к глубоким проверкам.
+- ДОБАВЛЕНО: `Scripts/browser_smoke.py` — реальный Chromium: кликабельность игры
+  (ввод меняет состояние), мобильный вид 375px (без горизонтального overflow, nav).
+- ИСПРАВЛЕНО: MockTelegram — пачка апдейтов (до 100 за запрос, как у Bot API);
+  deep_program — контракт «импорт не из stdlib и не из проекта = ошибка»; Rojo-чек
+  принять root- и parent-relative `$path`; repair включён для static-видов (модель
+  генерировала modules-схему); `agent_workflow._call` уважает Retry-After на 429.
+- ЖИВЬЁМ: program 3/3, site 6/6 + браузерный smoke, game 8/8 + браузерный smoke,
+  telegram_bot 9/9, video 5/5; app — спасён после шторма 429 (recheck PASS);
+  roblox — см. R7-хвост (перепроверка place.tree-фикса).
+
+## R8: игровые движки и платформы (2026-12-18, d0da891)
+- ДОБАВЛЕНО: `backend/engines.py` — check_godot (INI project.godot, res://-ссылки,
+  gdscript-баланс), check_unreal (.uproject JSON, Build.cs, include-резолв только
+  project-prefixed), check_unity (ProjectVersion.txt, .asmdef, C#-баланс, YAML-сцены);
+  `platform_matrix()` — честная матрица сборки. Виды godot/unity/unreal в студии,
+  GET /platforms, шаблоны трёх проектов, deep-подключение engine-проверок.
+- ЧЕСТНЫЕ ОГРАНИЧЕНИЯ (закреплены в матрице): iOS = macOS+Xcode + платная Apple
+  Program $99/год (не покупали); Unity = свободный Personal-редактор (~5 GB);
+  Unreal = движок 30+ GB; Windows = MSVC; Android = free SDK+JDK; Web/PWA — здесь;
+  Godot — структурно (бинаря нет).
+- ИСПРАВЛЕНО: KINDS в creators.py не содержал новых видов («Unknown creator kind»);
+  /version, потерянный в рефакторинге, восстановлен; deep_roblox читает и place.tree.
+
+## R9: AI-системы (2026-12-18, 841b619, в работе)
+- ДОБАВЛЕНО: виды ai_app (чат-прокси к LLM), rag (indexer/retriever/composer),
+  agent_system (bounded tool-calling loop); MockLLM — реальный OpenAI-совместимый
+  мок-апстрим (пишет Authorization, отвечает); `_probe_chat_proxy` — круговой прогон
+  сервис→mock LLM→ответ; `RestrictedExecutor.extra_env` (валидация ключей, без VISION_*).

@@ -25,9 +25,9 @@ def check_godot(files):
     ok_project, detail = False, {}
     if 'project.godot' in fm:
         text = fm['project.godot']
-        has_version = bool(re.search(r'^config_version=\d+', text, re.M))
-        has_name = bool(re.search(r'^config/name="[^"]+"', text, re.M))
-        main_scene = re.search(r'^run/main_scene="res://([^"]+)"', text, re.M)
+        has_version = bool(re.search(r'^\s*config_version\s*=\s*\d+', text, re.M))
+        has_name = bool(re.search(r'^\s*config/name\s*=\s*"[^"]+"', text, re.M))
+        main_scene = re.search(r'^\s*run/main_scene\s*=\s*"res://([^"]+)"', text, re.M)
         scene_ok = True
         if main_scene:
             scene_ok = 'res://' + main_scene.group(1) in _res_paths(fm)
@@ -42,7 +42,7 @@ def check_godot(files):
         text = fm[scene]
         if not text.lstrip().startswith('[gd_scene'):
             scene_problems.append('%s: missing [gd_scene] header' % scene)
-        for res in re.findall(r'\[ext_resource[^\]]*path="res://([^"]+)"[^\]]*\]', text):
+        for res in re.findall(r'\[ext_resource[^\]]*path\s*=\s*"res://([^"]+)"[^\]]*\]', text):
             if 'res://' + res not in _res_paths(fm):
                 scene_problems.append('%s: ext_resource res://%s missing' % (scene, res))
     checks.append({'check': 'engine:godot:scenes', 'ok': bool(scenes) and not scene_problems,

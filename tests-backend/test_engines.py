@@ -123,3 +123,15 @@ def test_engine_kinds_accepted_by_submit():
     with pytest.raises(ValueError):
         store.submit({'kind': 'cryengine', 'goal': 'x', 'allow_external_model': True,
                       'allow_trusted_execution': True}, kind='studio_run')
+
+
+def test_godot_project_allows_spaced_ini():
+    files = [
+        {'path': 'project.godot', 'content':
+         '[config]\nconfig_version = 5\n\n[application]\nconfig/name = "Coin Run"\n'
+         'run/main_scene = "res://main.tscn"\n'},
+        {'path': 'main.tscn', 'content': '[gd_scene format=3]\n'},
+    ]
+    checks = engines.check_godot(files)
+    ok = {c['check']: c for c in checks}
+    assert ok['engine:godot:project_file']['ok'], ok['engine:godot:project_file']
