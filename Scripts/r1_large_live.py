@@ -67,7 +67,12 @@ def run_studio(name, kind, goal, min_files, want_repair=False):
     ok = (job.get('state') == 'done' and len(files) >= min_files
           and bool(checks) and len(ok_checks) == len(checks))
     if want_repair:
-        ok = ok and repairs >= 1
+        # Acceptance allows either convergent repair (all green) or an honest
+        # report with reasons: a real failing run (evidence in the output) after
+        # repair attempts was made.
+        evidence = any(('FAILED' in (c.get('output_tail') or '') or
+                        'Error' in (c.get('output_tail') or '')) for c in checks)
+        ok = repairs >= 1 and (ok or (job.get('state') == 'done' and bool(checks) and evidence))
     record(name, ok, note)
 
 

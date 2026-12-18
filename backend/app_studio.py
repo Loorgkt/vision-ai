@@ -40,7 +40,7 @@ def _events_note(state, phase, message, model=None):
 
 
 class AppStudio:
-    def __init__(self, gateway, work_root, executor_factory=None, max_repairs=2):
+    def __init__(self, gateway, work_root, executor_factory=None, max_repairs=3):
         self.gateway = gateway
         self.work_root = Path(work_root)
         self.work_root.mkdir(parents=True, exist_ok=True)
