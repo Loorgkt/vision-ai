@@ -103,9 +103,16 @@ class FreeModelGateway:
                     last=f'HTTP {error.code}'
                     model_router.HEALTH.mark_result(model, False, error=last)
                     if error.code not in (429,502,503,504,520,521,522,523,524): raise WorkflowError(last) from error
-                    if error.code != 429:
-                        time.sleep(2)  # brief pause before switching models on server-side failures
-                        break  # server-side failure: switch model now, no point retrying it
+                    if error.code == 429:
+                        # Rate limit: honour Retry-After (bounded) before the next attempt.
+                        try:
+                            wait = float(error.headers.get('Retry-After', '') or 0)
+                        except (ValueError, TypeError):
+                            wait = 0
+                        time.sleep(min(max(wait, 3 * (attempt + 1)), 45))
+                        continue
+                    time.sleep(2)  # brief pause before switching models on server-side failures
+                    break  # server-side failure: switch model now, no point retrying it
                 except (urllib.error.URLError,TimeoutError) as error:
                     last=type(error).__name__
                     model_router.HEALTH.mark_result(model, False, error=last)

@@ -89,17 +89,35 @@ def deep_roblox(files):
             plan = json.loads(fm['default.project.json'])
             tree = plan.get('tree', {})
             refs = []
-            def walk(node):
-                if isinstance(node, dict):
-                    for key, value in node.items():
-                        if key == '$path' and isinstance(value, str):
-                            refs.append(value)
-                        else:
-                            walk(value)
-            walk(tree)
-            missing = [r for r in refs if r not in fm and not any(p.startswith(r.rstrip('/') + '/') for p in fm)]
+
+            def walk(node, parent_path):
+                if not isinstance(node, dict):
+                    return
+                path = node.get('$path')
+                child_parent = parent_path
+                if isinstance(path, str):
+                    # Rojo accepts $path relative to the project dir OR to the
+                    # parent's $path folder — a ref is good if either resolves.
+                    refs.append((path, parent_path))
+                    child_parent = parent_path + '/' + path if parent_path else path
+                for key, value in node.items():
+                    if key != '$path':
+                        walk(value, child_parent)
+
+            def resolved(ref, parent_path):
+                candidates = [ref]
+                if parent_path:
+                    candidates.append(parent_path + '/' + ref)
+                for cand in candidates:
+                    cand = cand.strip('/')
+                    if cand in fm or any(p.startswith(cand + '/') for p in fm):
+                        return True
+                return False
+
+            walk(tree, '')
+            missing = [r for r, parent in refs if not resolved(r, parent)]
             plan_ok = bool(tree) and not missing
-            detail = {'refs': refs, 'missing': missing}
+            detail = {'refs': [r for r, _ in refs], 'missing': missing}
         except ValueError as error:
             detail = {'error': str(error)[:200]}
     checks.append({'check': 'deep:roblox:rojo_structure', 'ok': plan_ok, 'detail': detail})
