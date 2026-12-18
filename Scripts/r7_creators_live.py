@@ -33,6 +33,13 @@ GOALS = {
     'game': 'Single-file HTML5 snake game: arrow keys and touch, score, restart',
     'telegram_bot': 'Telegram bot: /ping pong, echo, photo replies, /menu inline keyboard, callback answers',
     'roblox': 'Roblox obby with a checkpoint pad that awards points (Rojo layout + Luau scripts)',
+    'ai_app': 'An AI chat service: stdlib-only HTTP server exposing POST /chat that forwards to the '
+              'configured upstream (AI_BASE_URL/chat/completions with Bearer AI_API_KEY) and returns the '
+              'answer; include unittest with a mock upstream and run the service with --port PORT',
+    'rag': 'A RAG pipeline over sample project docs: indexer (tokenize + build/save/load index), '
+           'retriever (top-k), composer (prompt quoting sources) with unittest coverage',
+    'agent_system': 'A tool-calling agent loop: tools.py (calculator, doc_search) and agent.py with a '
+                    'bounded step loop (max 8 steps) and unittest with an injected fake model',
     'video': 'A 10 second product teaser plan with three scenes and captions',
 }
 
