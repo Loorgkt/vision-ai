@@ -111,7 +111,12 @@ class RestrictedExecutor:
         def setlimits():
             resource.setrlimit(resource.RLIMIT_CPU, (self.cpu_seconds, self.cpu_seconds + 1))
             resource.setrlimit(resource.RLIMIT_AS, (self.memory_bytes, self.memory_bytes))
-            resource.setrlimit(resource.RLIMIT_NPROC, (self.max_processes, self.max_processes))
+            # Threads count against RLIMIT_NPROC per uid: on busy hosts (CI
+            # runners) the user already owns hundreds of tasks, so a tight cap
+            # makes threaded servers unable to spawn a request thread at all.
+            # The floor keeps real fork-bomb protection while allowing threads.
+            nproc = max(self.max_processes * 8, 512)
+            resource.setrlimit(resource.RLIMIT_NPROC, (nproc, nproc))
             resource.setrlimit(resource.RLIMIT_FSIZE, (self.file_bytes, self.file_bytes))
             resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
