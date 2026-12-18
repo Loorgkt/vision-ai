@@ -353,8 +353,8 @@ class AgentWorkflow:
                 plan,model=self.call_validated('architect',json_only+' Shape: {"summary":"...","steps":["..."]}. At most 6 steps. Never claim code ran. For a project with more than 8 files ALSO include "files": ["relative/path", ...] listing every planned file path.',state['goal'],normalize_plan)
                 state['plan']=plan;state['stage']='developer';self.event(state,'architect','Architecture received',model)
             elif stage=='developer':
-                small=' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. No secrets, never claim tests ran. Keep the project compact: typically 3-6 files, each under 150 lines; small modules beat one huge file.'
-                batch=' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY the files in "generate_only" — exactly those paths, complete contents, no others; modules listed in "files_done" already exist, import them by exact path. No secrets; never claim tests ran. Plain JSON escaping; keep each file under 250 lines.'
+                small=' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. No secrets, never claim tests ran. Include stdlib unittest tests that are hermetic and re-runnable: tempfile for file state, bind sockets to port 0, pass repeatedly in any order. Keep the project compact: typically 3-6 files, each under 150 lines; small modules beat one huge file.'
+                batch=' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY the files in "generate_only" — exactly those paths, complete contents, no others; modules listed in "files_done" already exist, import them by exact path. Tests must be hermetic and re-runnable (tempfile for state, port 0). No secrets; never claim tests ran. Plain JSON escaping; keep each file under 250 lines.'
                 def _checkpoint(files):
                     state['files']=files;self.save(state)
                 state['files'],model=fill_files(self.call_validated,state['goal'],state['plan'],

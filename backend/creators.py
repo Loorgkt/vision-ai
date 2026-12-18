@@ -51,9 +51,14 @@ STATIC_ONLY_KINDS = ('roblox', 'video')
 TEMPLATES = {
     'app': ('Create a python application with an HTTP server entry app.py '
             '(optional --port argument, binds 127.0.0.1, GET /health returns JSON {"status":"ok"}) '
-            'and stdlib unittest tests in test_*.py. No external packages.'),
+            'and stdlib unittest tests in test_*.py. No external packages. '
+            'Tests must be hermetic and re-runnable: use tempfile for all file state (never write into the '
+            'project directory), bind sockets to port 0 and read the assigned port (never a fixed port), '
+            'and make every test pass repeatedly and in any order.'),
     'program': ('Create a python command-line program (entry main.py or app.py) with stdlib '
-                'unittest tests in test_*.py. No external packages, no network in tests.'),
+                'unittest tests in test_*.py. No external packages, no network in tests. '
+                'Tests must be hermetic and re-runnable: use tempfile for all file state (never write into the '
+                'project directory) and make every test pass repeatedly and in any order.'),
     'site': ('Create a self-contained static website: index.html with inline CSS/JS (no external '
              'CDN or fonts — the site must work offline), a clear <title> and useful content.'),
     'game': ('Create a single-file HTML5 game in index.html with inline CSS/JS (no external CDN): '
@@ -187,6 +192,16 @@ class CreatorStudio(AppStudio):
 
     def _check_program(self, project_dir):
         result = self._run_tests(project_dir)
+        # A fixed-port test can collide with a parallel job; that is infrastructure
+        # noise, not a code bug — re-run before treating it as a real failure.
+        for delay in (4, 8):
+            combined = (result.stderr or '') + (result.stdout or '')
+            if result.exit_code == 0 and not result.timed_out:
+                break
+            if 'Address already in use' not in combined or result.timed_out:
+                break
+            time.sleep(delay)
+            result = self._run_tests(project_dir)
         return [{'check': 'unittest', 'ok': result.exit_code == 0 and not result.timed_out,
                  'exit_code': result.exit_code, 'network_isolated': result.isolated,
                  'output_tail': (result.stderr or result.stdout)[-4000:]}]
@@ -285,8 +300,9 @@ class CreatorStudio(AppStudio):
 
         files, model = self._validated('developer',
             json_only + ' Shape: {"files":[{"path":"relative/path","content":"full text"}]} matching the '
-            'requirements EXACTLY (required entry/test files listed in the goal). No secrets; '
-            'never claim tests ran.', goal, self._valid_files)
+            'requirements EXACTLY (required entry/test files listed in the goal). Tests must be hermetic and '
+            're-runnable: tempfile for all file state, bind sockets to port 0 (never a fixed port), pass '
+            'repeatedly in any order. No secrets; never claim tests ran.', goal, self._valid_files)
         state['files'] = files
         _events_note(state, 'developer', f'Generated {len(files)} files', model)
 
@@ -321,7 +337,8 @@ class CreatorStudio(AppStudio):
                 'Return only {"files":[{"path":"...","content":"full text"}]} containing ONLY the files you '
                 'changed or add (overlay semantics: unchanged files are kept automatically, files cannot '
                 'be deleted). The REAL checks failed (attached, output truncated). Fix the code so checks '
-                'pass. Keep the response compact; some checks ran the code in a limited environment.',
+                'pass. Keep tests hermetic (tempfile for state, port 0). Keep the response compact; some '
+                'checks ran the code in a limited environment.',
                 json.dumps({'goal': state['goal'], 'files': state['files'],
                             'real_failures': _trim(failure)},
                            ensure_ascii=False),

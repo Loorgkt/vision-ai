@@ -78,11 +78,15 @@ class AppStudio:
 
         small_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY: '
             'app.py (entry, optional --port argument, binds 127.0.0.1), test_app.py or test_*.py (stdlib unittest, '
-            'no dependencies, import the app module). No secrets; never claim tests ran.')
+            'no dependencies, import the app module). Tests must be hermetic and re-runnable: tempfile for all '
+            'file state, bind sockets to port 0 (never a fixed port), pass repeatedly in any order. '
+            'No secrets; never claim tests ran.')
         batch_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY the files '
             'in "generate_only" — exactly those paths, complete contents, no others; modules listed in "files_done" '
             'already exist, import them by exact path. The full project must include an app.py entry and test_*.py '
-            'tests. No secrets; never claim tests ran. Plain JSON escaping; keep each file under 250 lines.')
+            'tests. Tests must be hermetic and re-runnable: tempfile for all file state, bind sockets to port 0 '
+            '(never a fixed port), pass repeatedly in any order. No secrets; never claim tests ran. '
+            'Plain JSON escaping; keep each file under 250 lines.')
         files, model = aw.fill_files(
             lambda role, system, user, validate: self._validated(role, system, user, validate),
             state['goal'], plan, plan.get('files'), [],
@@ -149,6 +153,13 @@ class AppStudio:
         runs = []
         for round_index in range(MAX_TEST_ROUNDS):
             result = self._run_tests(project_dir)
+            for delay in (4, 8):
+                combined = (result.stderr or '') + (result.stdout or '')
+                if (result.exit_code == 0 or result.timed_out
+                        or 'Address already in use' not in combined):
+                    break
+                time.sleep(delay)
+                result = self._run_tests(project_dir)
             runs.append({'round': round_index + 1, 'exit_code': result.exit_code,
                          'timed_out': result.timed_out, 'network_isolated': result.isolated,
                          'stdout_tail': result.stdout[-4000:], 'stderr_tail': result.stderr[-4000:],
@@ -168,7 +179,8 @@ class AppStudio:
             revised, model = self._validated('debugger',
                 repair_prompt +
                 'The REAL unittest run failed (output attached). Fix the code so tests pass. '
-                'Never modify the tests to hide failures unless a test itself is wrong. Code was executed in a limited environment.',
+                'Never modify the tests to hide failures unless a test itself is wrong; keep tests hermetic '
+                '(tempfile for state, port 0). Code was executed in a limited environment.',
                 json.dumps({'goal': state['goal'], 'files': state['files'], 'real_test_failure': failure},
                            ensure_ascii=False), lambda d: self._valid_repair(d, state['files']))
             state['files'] = revised
