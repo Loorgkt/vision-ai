@@ -38,6 +38,18 @@ from restricted_executor import RestrictedExecutor  # noqa: E402
 KINDS = ('app', 'program', 'site', 'game', 'telegram_bot', 'roblox', 'video')
 
 
+def _load_engines():
+    try:
+        import engines
+        return engines
+    except ImportError:
+        import importlib.util as _il
+        spec = _il.spec_from_file_location('engines', Path(__file__).resolve().parent / 'engines.py')
+        module = _il.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
 def _trim(obj, limit=1500):
     if isinstance(obj, str):
         return obj[:limit]
@@ -46,7 +58,7 @@ def _trim(obj, limit=1500):
     if isinstance(obj, dict):
         return {k: _trim(v, limit) for k, v in obj.items()}
     return obj
-STATIC_ONLY_KINDS = ('roblox', 'video')
+STATIC_ONLY_KINDS = ('roblox', 'video', 'godot', 'unity', 'unreal')
 
 TEMPLATES = {
     'app': ('Create a python application with an HTTP server entry app.py '
@@ -90,6 +102,24 @@ TEMPLATES = {
               '\"scenes\":[{\"text\":str,\"duration_seconds\":number,\"caption\":str}]}) where scene '
               'durations sum to duration_seconds, and script.md (narration). '
               'It cannot be rendered here; make the plan complete and consistent.'),
+    'godot': ('Create a Godot 4 project: project.godot (config_version=5, config/name, '
+              'run/main_scene=\"res://main.tscn\"), main.tscn plus at least one more .tscn scene '
+              '(each starting with [gd_scene] and using [ext_resource] paths that reference the '
+              'scripts you create), and at least two GDScript files (.gd) with `extends` and real '
+              'gameplay functions (e.g. player movement and a score manager). Use res:// paths that '
+              'match the real files. It cannot be executed here; make it complete for the Godot editor.'),
+    'unity': ('Create a Unity project skeleton: ProjectSettings/ProjectVersion.txt '
+              '(m_EditorVersion: 2022.3.20f1), Assets/Scripts/Game.Asmdef (valid JSON with a name), '
+              'at least two C# scripts in Assets/Scripts/ (namespace + class, balanced braces) where '
+              'one is a MonoBehaviour with lifecycle methods (Start/Update), and a scene file '
+              'Assets/Scenes/Main.unity starting with %YAML 1.1. It cannot be executed here; make it '
+              'complete and consistent for the Unity editor.'),
+    'unreal': ('Create an Unreal Engine project skeleton: one .uproject file (valid JSON with '
+               'EngineAssociation and a Modules list), Source/<Module>/<Module>.Build.cs deriving '
+               'from ModuleRules, <Project>.Target.cs and <Project>Editor.Target.cs, and at least two '
+               'C++ source files (a .h and a .cpp) forming a gameplay class; #include paths must '
+               'reference files that exist in the project. It cannot be executed here; make it '
+               'complete and consistent for Unreal Engine.'),
 }
 
 
@@ -213,6 +243,7 @@ class CreatorStudio(AppStudio):
             'site': self._check_site, 'game': self._check_site,
             'telegram_bot': self._check_telegram_bot,
             'roblox': self._check_static, 'video': self._check_static,
+            'godot': self._check_static, 'unity': self._check_static, 'unreal': self._check_static,
         }[self.kind]
         checks = checker(project_dir)
         # R7: deep per-kind checklist joins the real checks (and the repair loop).
@@ -224,6 +255,13 @@ class CreatorStudio(AppStudio):
             creators_deep = _il.module_from_spec(spec)
             spec.loader.exec_module(creators_deep)
         deep = creators_deep.DEEP_CHECKS.get(self.kind)
+        if deep is None and self.kind in ('godot', 'unity', 'unreal'):
+            try:
+                engines = _load_engines()
+            except Exception:  # noqa: BLE001
+                engines = None
+            if engines is not None:
+                deep = engines.ENGINE_CHECKS.get(self.kind)
         if deep is not None:
             try:
                 checks = checks + deep(state['files'])
@@ -390,7 +428,9 @@ class CreatorStudio(AppStudio):
                 return checks
             failure = [c for c in checks if not c['ok']]
             repair_budget = self.max_repairs + (1 if len(state['files']) > 8 else 0)
-            if state['repairs'] >= repair_budget or self.kind in STATIC_ONLY_KINDS:
+            # R8: even static-export kinds (roblox/video/engines) get repair rounds —
+            # their checks are structural and a bad schema can be fixed from real output.
+            if state['repairs'] >= repair_budget:
                 return checks
             revised, model = self._validated('debugger',
                 'Return only {"files":[{"path":"...","content":"full text"}]} containing ONLY the files you '

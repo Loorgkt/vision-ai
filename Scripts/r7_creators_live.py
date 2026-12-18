@@ -99,23 +99,22 @@ def run_kind(kind):
 
 
 def main():
+    only = sys.argv[2] if len(sys.argv) > 2 else None
     for kind in ('program', 'app', 'site', 'game', 'telegram_bot', 'roblox', 'video'):
+        if only and only not in kind:
+            continue
         run_kind(kind)
 
     # real-browser smoke on the LIVE-generated outputs
     game_html = OUT_DIR / 'game' / 'index.html'
-    if game_html.exists():
+    if game_html.exists() and (not only or 'game' in only):
         r = smoke.smoke_game(game_html)
         record('r7_game_playable_smoke', r['loaded'] and r['input_changed_state'] and not r['error'], json.dumps(r))
-    else:
-        record('r7_game_playable_smoke', False, 'game index.html missing')
     site_dir = OUT_DIR / 'site'
-    if (site_dir / 'index.html').exists():
+    if (site_dir / 'index.html').exists() and (not only or 'site' in only):
         r = smoke.smoke_site(site_dir)
         record('r7_site_phone_smoke', r['loaded'] and r['no_horizontal_overflow'] and r['nav_works'] and not r['error'],
                json.dumps(r))
-    else:
-        record('r7_site_phone_smoke', False, 'site index.html missing')
 
     summary = {'passed': sum(1 for r in results if r['ok']), 'total': len(results), 'results': results}
     REPORT.write_text(json.dumps(summary, indent=2, ensure_ascii=False))

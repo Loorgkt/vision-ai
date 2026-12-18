@@ -79,7 +79,8 @@ def validate_agent_run(payload):
     return True
 
 
-STUDIO_KINDS = ('app', 'program', 'site', 'game', 'telegram_bot', 'roblox', 'video')
+STUDIO_KINDS = ('app', 'program', 'site', 'game', 'telegram_bot', 'roblox', 'video',
+               'godot', 'unity', 'unreal')
 
 
 def validate_studio_run(payload):
@@ -686,6 +687,9 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                            for role in ('architect', 'developer', 'debugger', 'reviewer', 'chat')}
                 return self.reply(200, {'models': [{'id': mid, **entry} for mid, entry in snap.items()],
                                         'routing': routing})
+            if path == '/platforms':
+                engines = _load_sibling('vision_engines', 'engines.py')
+                return self.reply(200, engines.platform_matrix())
             if path in ('/tools', '/tools/journal'):
                 tools = load_tools_module()
                 if path == '/tools/journal':
