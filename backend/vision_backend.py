@@ -294,6 +294,8 @@ class Store:
             validate_image_job(payload)
         elif kind == 'video_job':
             validate_video_job(payload)
+        elif kind == 'tool_run':
+            validate_tool_run(payload)
         else:
             raise ValueError('Unsupported job kind')
         encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -402,6 +404,10 @@ class Worker:
                 elif kind in ('image_job', 'video_job'):
                     media = load_media_module()
                     result = media.image_job(payload) if kind == 'image_job' else media.video_job(payload)
+                elif kind == 'tool_run':
+                    # R6: tool call as a job — real result lands in the job record.
+                    tools = load_tools_module()
+                    result = tools.REGISTRY.call(payload['tool'], payload['payload'])
                 else:
                     raise ValueError('Unsupported job kind')
                 self.store.finish(jobid, result=result)
@@ -415,7 +421,9 @@ class Worker:
         work_root = Path(self.store.directory) / 'creator' / jobid
         studio = creators.CreatorStudio(payload['kind'], factory(), work_root)
         state = studio.build(payload['goal'])
+        tools = load_tools_module()
         return {'kind': state['kind'], 'files': state['files'], 'checks': state['checks'],
+                'tool_checks': tools.tool_audit_files(state['files']),
                 'repairs': state['repairs'], 'review': state['review'], 'events': state['events'],
                 'project_dir': state['project_dir'],
                 'execution': 'trusted mode with limits; not an untrusted sandbox; '
@@ -439,8 +447,11 @@ class Worker:
             if history is None:
                 raise ValueError('Project not found')
         state = runner.improve(payload['goal'], payload['files'], history)
+        tools = load_tools_module()
         return {'files': state['files'], 'baseline_checks': state['baseline_checks'],
-                'final_checks': state['final_checks'], 'journal': state['journal'],
+                'final_checks': state['final_checks'],
+                'tool_checks': tools.tool_audit_files(state['files']),
+                'journal': state['journal'],
                 'rounds': state['rounds'], 'improvements_made': state['improvements_made'],
                 'improved': state['improved'],
                 'execution': 'trusted mode with limits; not an untrusted sandbox'}
@@ -457,7 +468,9 @@ class Worker:
             factory(), checkpoint,
             should_cancel=lambda: bool(self.store.get(jobid)['cancel_requested']))
         state = workflow.resume() if checkpoint.exists() else workflow.start(payload['goal'])
+        tools = load_tools_module()
         return {'plan': state['plan'], 'files': state['files'], 'checks': state['checks'],
+                'tool_checks': tools.tool_audit_files(state['files']),
                 'repairs': state['repairs'], 'review': state['review'], 'events': state['events'],
                 'runtime_execution': 'not performed; generated code was never imported or run',
                 'checkpoint': str(checkpoint)}
@@ -479,6 +492,25 @@ def load_projects_module():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_tools_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'vision_tools', Path(__file__).resolve().parent / 'tools_registry.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def validate_tool_run(payload):
+    if not isinstance(payload, dict) or set(payload) != {'tool', 'payload'}:
+        raise ValueError('Expected an object with tool and payload')
+    if not isinstance(payload['tool'], str) or not 1 <= len(payload['tool']) <= 64:
+        raise ValueError('Invalid tool name')
+    if not isinstance(payload['payload'], dict):
+        raise ValueError('Tool payload must be an object')
+    return payload
 
 
 def make_handler(store, token, origins=(), rate_limit=120, projects=None, projects_mod=None):
@@ -665,6 +697,12 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                            for role in ('architect', 'developer', 'debugger', 'reviewer', 'chat')}
                 return self.reply(200, {'models': [{'id': mid, **entry} for mid, entry in snap.items()],
                                         'routing': routing})
+            if path in ('/tools', '/tools/journal'):
+                tools = load_tools_module()
+                if path == '/tools/journal':
+                    limit = parse_qs(urlsplit(self.path).query).get('limit', ['20'])[0]
+                    return self.reply(200, {'journal': tools.REGISTRY.journal(limit)})
+                return self.reply(200, {'tools': tools.REGISTRY.list()})
             if path == '/jobs': return self.reply(200, {'jobs': store.list_jobs()})
             if projects is not None:
                 try:
@@ -735,6 +773,37 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 except ValueError as error:
                     return self.reply(404, {'error': str(error)})
                 return self.reply(200, {'model': model, 'action': action})
+            if path in ('/tools', '/tools/call'):
+                try:
+                    length = int(self.headers.get('Content-Length', ''))
+                except ValueError:
+                    return self.reply(400, {'error': 'invalid body size'})
+                if not 0 < length <= MAX_BODY: return self.reply(413, {'error': 'invalid body size'})
+                raw = self.rfile.read(length)
+                if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
+                try:
+                    obj = json.loads(raw)
+                except (ValueError, UnicodeDecodeError, RecursionError):
+                    return self.reply(400, {'error': 'invalid request'})
+                tools = load_tools_module()
+                if path == '/tools/call':
+                    try:
+                        result = tools.REGISTRY.call(obj.get('tool') if isinstance(obj, dict) else None,
+                                                     obj.get('payload') if isinstance(obj, dict) else None)
+                    except tools.ToolError as error:
+                        message = str(error)
+                        code = 404 if message == 'Unknown tool' else 400
+                        return self.reply(code, {'error': message})
+                    return self.reply(200, result)
+                action = obj.get('action') if isinstance(obj, dict) else None
+                tool = obj.get('tool') if isinstance(obj, dict) else None
+                if action not in ('enable', 'disable') or not isinstance(tool, str):
+                    return self.reply(400, {'error': 'Expected an object with tool and action enable|disable'})
+                try:
+                    tools.REGISTRY.set_enabled(tool, action == 'enable')
+                except tools.ToolError as error:
+                    return self.reply(404, {'error': str(error)})
+                return self.reply(200, {'tool': tool, 'action': action})
             if path in ('/chat/completions', '/v1/chat/completions'):
                 if self.headers.get('Transfer-Encoding'): return self.reply(400, {'error': 'transfer encoding unsupported'})
                 try:
