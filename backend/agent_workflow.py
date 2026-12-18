@@ -73,14 +73,13 @@ class FreeModelGateway:
         start=self._rot%len(self.models);self._rot=(start+1)%len(self.models)
         for model in self.models[start:]+self.models[:start]:
             for attempt in range(self.attempts):
-                budget=16000 if role in ('developer','debugger') else 6000
+                budget=16000 if role in ('developer','debugger') else 12000
                 body={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],
                       'stream':False,'max_tokens':budget}
-                if role in ('developer','debugger'):
-                    # Reasoning models otherwise spend most of the output budget on
-                    # reasoning_content and truncate the actual code; 'low' keeps the
-                    # budget for content (verified against the provider catalog).
-                    body['reasoning_effort']='low'
+                # Reasoning models otherwise spend most of the output budget on
+                # reasoning_content and truncate the actual answer; 'low' keeps the
+                # budget for content (verified against the provider catalog).
+                body['reasoning_effort']='low'
                 req=urllib.request.Request(BASE+'/chat/completions',data=json.dumps(body,ensure_ascii=False).encode(),
                     headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
                 call_timeout=self.timeout if role in ('architect','reviewer') else self.timeout*2
@@ -122,6 +121,14 @@ def parse_json(text):
     for candidate in candidates:
         try:return _load_json(candidate)
         except (ValueError,RecursionError):continue
+    # Trailing prose after a well-formed object is tolerated: keep the object.
+    for candidate in candidates:
+        try:
+            start=candidate.index('{')
+            obj,_=json.JSONDecoder().raw_decode(candidate[start:])
+            return obj
+        except (ValueError,RecursionError):
+            continue
     # Model sometimes answers with a Python dict literal (single quotes). Literals
     # never execute code; the result still passes strict shape validators.
     import ast
@@ -173,10 +180,17 @@ def normalize_plan(data):
     dropped instead of failing the whole reply."""
     if not isinstance(data, dict):
         raise WorkflowError('Invalid architecture')
-    summary = data.get('summary')
-    if not isinstance(summary, str) or len(summary) > 5000:
-        raise WorkflowError('Invalid architecture')
-    raw_steps = data.get('steps')
+    if isinstance(data.get('architecture'), dict):
+        data = data['architecture']
+    summary = data.get('summary', data.get('overview', data.get('description')))
+    if summary is not None and not isinstance(summary, str):
+        try:
+            summary = json.dumps(summary, ensure_ascii=False)
+        except (TypeError, ValueError):
+            summary = str(summary)
+    if summary is not None:
+        summary = summary.strip()[:5000]
+    raw_steps = data.get('steps', data.get('tasks', data.get('plan')))
     steps = []
     if isinstance(raw_steps, list):
         for item in raw_steps:
@@ -190,6 +204,8 @@ def normalize_plan(data):
                 break
     if not 1 <= len(steps):
         raise WorkflowError('Invalid architecture')
+    if not summary:
+        summary = steps[0]
     plan = {'summary': summary, 'steps': steps}
     if data.get('files') is not None:
         plan['files'] = validate_manifest(data.get('files'))
