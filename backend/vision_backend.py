@@ -117,6 +117,43 @@ def validate_improve_run(payload):
     return True
 
 
+def validate_image_job(payload):
+    # R3: local procedural graphics (Pillow/SVG) and image transforms. Renders
+    # are deterministic local drawing — no external model, no code execution.
+    if not isinstance(payload, dict) or 'op' not in payload:
+        raise ValueError('Expected an image job object with op')
+    if not set(payload) <= {'op', 'prompt', 'width', 'height', 'format', 'label', 'source', 'box'}:
+        raise ValueError('Unexpected image job fields')
+    if payload['op'] not in ('generate', 'convert', 'crop', 'scale'):
+        raise ValueError('Unsupported image operation')
+    if payload['op'] == 'generate':
+        prompt = payload.get('prompt')
+        if not isinstance(prompt, str) or not 1 <= len(prompt) <= 500:
+            raise ValueError('Invalid prompt')
+    else:
+        source = payload.get('source')
+        if not isinstance(source, str) or not source or len(source) > 3_000_000:
+            raise ValueError('Source image required')
+    return True
+
+
+def validate_video_job(payload):
+    # R3: real video assembly from a frame plan (GIF via Pillow, MP4 via the
+    # free ffmpeg toolchain). Deterministic rendering, no external model.
+    if not isinstance(payload, dict) or 'frames' not in payload:
+        raise ValueError('Expected a video job object with frames')
+    if not set(payload) <= {'frames', 'width', 'height', 'fps', 'format'}:
+        raise ValueError('Unexpected video job fields')
+    frames = payload['frames']
+    if not isinstance(frames, list) or not 2 <= len(frames) <= 120:
+        raise ValueError('Invalid frame plan')
+    for frame in frames:
+        if (not isinstance(frame, dict) or not set(frame) <= {'text', 'background'}
+                or not isinstance(frame.get('text'), str) or not 1 <= len(frame['text']) <= 200):
+            raise ValueError('Invalid frame')
+    return True
+
+
 _AGENT_MODULE = None
 
 
@@ -125,6 +162,15 @@ def load_creators_module():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         'vision_creators', Path(__file__).resolve().parent / 'creators.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_media_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'vision_media', Path(__file__).resolve().parent / 'media.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -239,6 +285,10 @@ class Store:
             validate_studio_run(payload)
         elif kind == 'improve_run':
             validate_improve_run(payload)
+        elif kind == 'image_job':
+            validate_image_job(payload)
+        elif kind == 'video_job':
+            validate_video_job(payload)
         else:
             raise ValueError('Unsupported job kind')
         encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -344,6 +394,9 @@ class Worker:
                     result = self.run_studio(jobid, payload)
                 elif kind == 'improve_run':
                     result = self.run_improve(jobid, payload)
+                elif kind in ('image_job', 'video_job'):
+                    media = load_media_module()
+                    result = media.image_job(payload) if kind == 'image_job' else media.video_job(payload)
                 else:
                     raise ValueError('Unsupported job kind')
                 self.store.finish(jobid, result=result)
@@ -558,8 +611,8 @@ def make_handler(store, token, origins=(), rate_limit=120):
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run'):
-                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run and improve_run are supported; code execution is disabled'})
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job'):
+                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job and video_job are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
                     return self.reply(400, {'error': 'invalid idempotency key'})

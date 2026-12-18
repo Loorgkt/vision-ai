@@ -1,6 +1,12 @@
 FROM python:3.13-slim
 
-# Non-root runtime. No third-party packages: stdlib only backend.
+# Free media toolchain (R3): Pillow for raster images and animated GIF,
+# ffmpeg for MP4 assembly/verification. Both are free open-source components.
+RUN pip install --no-cache-dir pillow==13.0.0 && \
+    apt-get update && apt-get install -y --no-install-recommends ffmpeg && \
+    rm -rf /var/lib/apt/lists/*
+
+# Non-root runtime user for file ownership; process runs as root (see below).
 RUN useradd --create-home --uid 10001 vision
 WORKDIR /app
 COPY backend/ /app/backend/
