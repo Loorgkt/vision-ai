@@ -163,31 +163,15 @@ _AGENT_MODULE = None
 
 
 def load_creators_module():
-    global _AGENT_MODULE
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        'vision_creators', Path(__file__).resolve().parent / 'creators.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_sibling('vision_creators', 'creators.py')
 
 
 def load_media_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        'vision_media', Path(__file__).resolve().parent / 'media.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_sibling('vision_media', 'media.py')
 
 
 def load_improve_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        'vision_improve', Path(__file__).resolve().parent / 'improve.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_sibling('vision_improve', 'improve.py')
 
 
 def load_agent_module():
@@ -485,22 +469,27 @@ LANDING_HTML = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
     'and set this URL as the backend in the app.</p></body></html>')
 
 
+_SIBLING_MODULES = {}
+
+
+def _load_sibling(name, filename):
+    # Cached: stateful modules (tool registry) must keep state across requests.
+    if name not in _SIBLING_MODULES:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            name, Path(__file__).resolve().parent / filename)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _SIBLING_MODULES[name] = module
+    return _SIBLING_MODULES[name]
+
+
 def load_projects_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        'vision_projects', Path(__file__).resolve().parent / 'projects.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_sibling('vision_projects', 'projects.py')
 
 
 def load_tools_module():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        'vision_tools', Path(__file__).resolve().parent / 'tools_registry.py')
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_sibling('vision_tools', 'tools_registry.py')
 
 
 def validate_tool_run(payload):
@@ -822,8 +811,8 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job'):
-                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job and video_job are supported; code execution is disabled'})
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run'):
+                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job and tool_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
                     return self.reply(400, {'error': 'invalid idempotency key'})

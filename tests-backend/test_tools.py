@@ -138,3 +138,18 @@ def test_tool_audit_files_maps_extensions():
     by_name = {c['check']: c for c in checks}
     assert by_name['tool:json_validate:a.json']['ok']
     assert not by_name['tool:py_lint:b.py']['ok']  # unused import sys
+
+
+def test_tool_run_job_is_accepted_by_submit():
+    # The job pipeline must accept tool_run end to end (submit-side validation).
+    import importlib.util as _il, tempfile
+    spec = _il.spec_from_file_location('vb', ROOT / 'backend' / 'vision_backend.py')
+    vb = _il.module_from_spec(spec)
+    spec.loader.exec_module(vb)
+    store = vb.Store(tempfile.mkdtemp())
+    jobid, created = store.submit({'tool': 'json_validate', 'payload': {'text': '{}'}}, kind='tool_run')
+    assert created and len(jobid) == 32
+    with pytest.raises(ValueError):
+        store.submit({'tool': 'x'}, kind='tool_run')
+    with pytest.raises(ValueError):
+        store.submit({'nope': 1}, kind='tool_run')
