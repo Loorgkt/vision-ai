@@ -100,6 +100,23 @@ def validate_studio_run(payload):
     return True
 
 
+def validate_improve_run(payload):
+    # improve_run analyses an existing project with a free model, applies
+    # targeted edits and re-runs REAL checks (limited trusted execution).
+    # Both consents are mandatory and must be literal true.
+    if not isinstance(payload, dict) or set(payload) != {'files', 'goal', 'allow_external_model', 'allow_trusted_execution'}:
+        raise ValueError('Expected an object with files, goal, allow_external_model, allow_trusted_execution')
+    validate_project({'files': payload['files']})
+    goal = payload['goal']
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
+        raise ValueError('Invalid goal')
+    if payload['allow_external_model'] is not True:
+        raise ValueError('improve_run sends the project to an external free model provider; set allow_external_model to true after consent')
+    if payload['allow_trusted_execution'] is not True:
+        raise ValueError('improve_run executes project tests in a limited trusted environment (no filesystem isolation); set allow_trusted_execution to true after consent')
+    return True
+
+
 _AGENT_MODULE = None
 
 
@@ -108,6 +125,15 @@ def load_creators_module():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         'vision_creators', Path(__file__).resolve().parent / 'creators.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_improve_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'vision_improve', Path(__file__).resolve().parent / 'improve.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -211,6 +237,8 @@ class Store:
             validate_agent_run(payload)
         elif kind == 'studio_run':
             validate_studio_run(payload)
+        elif kind == 'improve_run':
+            validate_improve_run(payload)
         else:
             raise ValueError('Unsupported job kind')
         encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -314,6 +342,8 @@ class Worker:
                     result = self.run_agent(jobid, payload)
                 elif kind == 'studio_run':
                     result = self.run_studio(jobid, payload)
+                elif kind == 'improve_run':
+                    result = self.run_improve(jobid, payload)
                 else:
                     raise ValueError('Unsupported job kind')
                 self.store.finish(jobid, result=result)
@@ -332,6 +362,22 @@ class Worker:
                 'project_dir': state['project_dir'],
                 'execution': 'trusted mode with limits; not an untrusted sandbox; '
                              'roblox/video are static exports only'}
+
+    def run_improve(self, jobid, payload):
+        # R2 self-improvement: analyse -> targeted edits -> real re-checks with a
+        # change journal. Consents were validated at submit time; generated code
+        # runs only in the limited trusted executor (real unittest runs).
+        improve = load_improve_module()
+        agent = load_agent_module()
+        factory = self.gateway_factory or agent.FreeModelGateway
+        work_root = Path(self.store.directory) / 'improve' / jobid
+        runner = improve.ImproveRunner(factory(), work_root)
+        state = runner.improve(payload['goal'], payload['files'])
+        return {'files': state['files'], 'baseline_checks': state['baseline_checks'],
+                'final_checks': state['final_checks'], 'journal': state['journal'],
+                'rounds': state['rounds'], 'improvements_made': state['improvements_made'],
+                'improved': state['improved'],
+                'execution': 'trusted mode with limits; not an untrusted sandbox'}
 
     def run_agent(self, jobid, payload):
         # Architect->Developer->static checks->Debugger->Reviewer against a free model.
@@ -512,8 +558,8 @@ def make_handler(store, token, origins=(), rate_limit=120):
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run'):
-                    return self.reply(400, {'error': 'only validate_project, agent_run and studio_run are supported; code execution is disabled'})
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run'):
+                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run and improve_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
                     return self.reply(400, {'error': 'invalid idempotency key'})
