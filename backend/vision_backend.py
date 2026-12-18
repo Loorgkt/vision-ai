@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 2_000_000
 MAX_FILES = 200
@@ -104,8 +104,13 @@ def validate_improve_run(payload):
     # improve_run analyses an existing project with a free model, applies
     # targeted edits and re-runs REAL checks (limited trusted execution).
     # Both consents are mandatory and must be literal true.
-    if not isinstance(payload, dict) or set(payload) != {'files', 'goal', 'allow_external_model', 'allow_trusted_execution'}:
+    if not isinstance(payload, dict) or not {'files', 'goal', 'allow_external_model', 'allow_trusted_execution'} <= set(payload):
         raise ValueError('Expected an object with files, goal, allow_external_model, allow_trusted_execution')
+    if not set(payload) <= {'files', 'goal', 'allow_external_model', 'allow_trusted_execution', 'project_id'}:
+        raise ValueError('Unexpected improve_run fields')
+    if payload.get('project_id') is not None:
+        if not isinstance(payload['project_id'], str) or not re.fullmatch(r'[0-9a-f]{32}', payload['project_id']):
+            raise ValueError('Invalid project id')
     validate_project({'files': payload['files']})
     goal = payload['goal']
     if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
@@ -425,7 +430,15 @@ class Worker:
         factory = self.gateway_factory or agent.FreeModelGateway
         work_root = Path(self.store.directory) / 'improve' / jobid
         runner = improve.ImproveRunner(factory(), work_root)
-        state = runner.improve(payload['goal'], payload['files'])
+        history = None
+        project_id = payload.get('project_id')
+        if project_id:
+            # R4: the model receives the project's development history on request.
+            project_store = load_projects_module().ProjectStore(Path(self.store.directory) / 'projects.db')
+            history = project_store.context(project_id)
+            if history is None:
+                raise ValueError('Project not found')
+        state = runner.improve(payload['goal'], payload['files'], history)
         return {'files': state['files'], 'baseline_checks': state['baseline_checks'],
                 'final_checks': state['final_checks'], 'journal': state['journal'],
                 'rounds': state['rounds'], 'improvements_made': state['improvements_made'],
@@ -459,7 +472,16 @@ LANDING_HTML = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
     'and set this URL as the backend in the app.</p></body></html>')
 
 
-def make_handler(store, token, origins=(), rate_limit=120):
+def load_projects_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'vision_projects', Path(__file__).resolve().parent / 'projects.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def make_handler(store, token, origins=(), rate_limit=120, projects=None, projects_mod=None):
     allowed_origins = tuple(origins)
     window = {}
     class Handler(BaseHTTPRequestHandler):
@@ -563,6 +585,51 @@ def make_handler(store, token, origins=(), rate_limit=120):
         def authorized(self):
             header = self.headers.get('Authorization', '')
             return hmac.compare_digest(header.encode('utf-8'), ('Bearer ' + token).encode('utf-8'))
+        def project_routes(self, path):
+            # R4 project archive routes (GET). None means: not a project route.
+            if path == '/projects':
+                query = parse_qs(urlsplit(self.path).query).get('query', [''])[0]
+                if query:
+                    return self.reply(200, {'results': projects.search(query)})
+                return self.reply(200, {'projects': projects.list_projects()})
+            m = re.fullmatch(r'/projects/([0-9a-f]{32})', path)
+            if m:
+                record = projects.get(m.group(1))
+                return self.reply(200, record) if record else self.reply(404, {'error': 'not found'})
+            m = re.fullmatch(r'/projects/([0-9a-f]{32})/files', path)
+            if m:
+                raw_version = parse_qs(urlsplit(self.path).query).get('version', [None])[0]
+                version = int(raw_version) if raw_version is not None else None
+                files = projects.get_files(m.group(1), version)
+                return self.reply(200, {'files': files}) if files is not None else self.reply(404, {'error': 'not found'})
+            m = re.fullmatch(r'/projects/([0-9a-f]{32})/context', path)
+            if m:
+                ctx = projects.context(m.group(1))
+                return self.reply(200, ctx) if ctx is not None else self.reply(404, {'error': 'not found'})
+            return None
+        def project_write(self, path, obj):
+            # R4 project archive writes (POST). None means: not a project route.
+            if path == '/projects':
+                payload = projects_mod.validate_create(obj)
+                validate_project({'files': payload['files']})
+                return self.reply(201, projects.create(
+                    payload['name'].strip(), payload.get('goal', ''), payload['files'],
+                    payload.get('note', ''), payload.get('checks'), payload.get('report'),
+                    payload.get('job_id')))
+            m = re.fullmatch(r'/projects/([0-9a-f]{32})/versions', path)
+            if m:
+                payload = projects_mod.validate_version(obj)
+                validate_project({'files': payload['files']})
+                try:
+                    result = projects.add_version(m.group(1), payload['files'],
+                                                  payload.get('note', ''), payload.get('checks'),
+                                                  payload.get('report'), payload.get('job_id'))
+                except projects_mod.ProjectError as error:
+                    if str(error) == 'Project not found':
+                        return self.reply(404, {'error': 'not found'})
+                    raise
+                return self.reply(200, result)
+            return None
         def do_GET(self):
             if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
             path = urlsplit(self.path).path
@@ -572,6 +639,13 @@ def make_handler(store, token, origins=(), rate_limit=120):
                                                           'trusted_execution': 'limited',
                                                           'untrusted_execution': 'disabled'})
             if path == '/jobs': return self.reply(200, {'jobs': store.list_jobs()})
+            if projects is not None:
+                try:
+                    reply = self.project_routes(path)
+                except ValueError as error:
+                    return self.reply(400, {'error': str(error)[:200] or 'invalid request'})
+                if reply is not None:
+                    return reply
             m = re.fullmatch(r'/jobs/([0-9a-f]{32})', path)
             if not m: return self.reply(404, {'error': 'not found'})
             result = store.get(m.group(1))
@@ -579,6 +653,11 @@ def make_handler(store, token, origins=(), rate_limit=120):
         def do_DELETE(self):
             if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
             if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
+            if projects is not None:
+                m = re.fullmatch(r'/projects/([0-9a-f]{32})', urlsplit(self.path).path)
+                if m:
+                    removed = projects.delete(m.group(1))
+                    return self.reply(200, {'deleted': True}) if removed else self.reply(404, {'error': 'not found'})
             m = re.fullmatch(r'/jobs/([0-9a-f]{32})', urlsplit(self.path).path)
             if not m: return self.reply(404, {'error': 'not found'})
             result = store.delete(m.group(1))
@@ -593,6 +672,20 @@ def make_handler(store, token, origins=(), rate_limit=120):
             if m:
                 result = store.cancel(m.group(1))
                 return self.reply(200, result) if result else self.reply(404, {'error': 'not found'})
+            if projects is not None and (path == '/projects' or re.fullmatch(r'/projects/[0-9a-f]{32}/versions', path)):
+                try:
+                    length = int(self.headers.get('Content-Length', ''))
+                except ValueError:
+                    return self.reply(400, {'error': 'invalid body size'})
+                if not 0 < length <= MAX_BODY: return self.reply(413, {'error': 'invalid body size'})
+                raw = self.rfile.read(length)
+                if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
+                try:
+                    obj = json.loads(raw)
+                    reply = self.project_write(path, obj)
+                except (ValueError, UnicodeDecodeError, RecursionError) as error:
+                    return self.reply(400, {'error': str(error)[:200] or 'invalid request'})
+                return reply if reply is not None else self.reply(404, {'error': 'not found'})
             if path in ('/chat/completions', '/v1/chat/completions'):
                 if self.headers.get('Transfer-Encoding'): return self.reply(400, {'error': 'transfer encoding unsupported'})
                 try:
@@ -643,13 +736,16 @@ def main():
         parser.error('VISION_BACKEND_TOKEN must be an ASCII token of at least 32 characters')
     store = Store(args.data_dir)
     worker = Worker(store)
+    projects_mod = load_projects_module()
+    projects_store = projects_mod.ProjectStore(Path(args.data_dir) / 'projects.db')
     try:
         if args.bind not in ('127.0.0.1', '0.0.0.0'):
             parser.error('--bind must be 127.0.0.1 or 0.0.0.0')
         if args.bind != '127.0.0.1' and not origins:
             print('WARNING: listening on all interfaces without VISION_ALLOWED_ORIGINS; '
                   'put a TLS proxy in front and configure allowed origins', flush=True)
-        server = ThreadingHTTPServer((args.bind, args.port), make_handler(store, token, origins, rate_limit))
+        server = ThreadingHTTPServer((args.bind, args.port), make_handler(store, token, origins, rate_limit,
+                                                                          projects_store, projects_mod))
         server.daemon_threads = True
         worker.start()
         def shutdown(*_): threading.Thread(target=server.shutdown, daemon=True).start()

@@ -112,14 +112,15 @@ class ImproveRunner:
         return checks
 
     # ---------- model steps ----------
-    def _analyse(self, goal, files, checks):
+    def _analyse(self, goal, files, checks, history=None):
         system = ('You are improving an existing python project. Review the files and the REAL check '
                   'results. Return ONLY {"improvements":[{"path":"...","change":"what to change",'
                   '"reason":"why"}]} with 1..%d targeted improvements: fix failing behaviour first, '
                   'then real weaknesses (unhandled edge cases, crashes on bad input, fragile logic). '
                   'Point at existing files; do not rewrite everything; never claim tests ran.'
                   % PLAN_LIMIT)
-        ctx = json.dumps({'goal': goal, 'files': files, 'checks': checks}, ensure_ascii=False)
+        ctx = json.dumps({'goal': goal, 'files': files, 'checks': checks,
+                          'project_history': history}, ensure_ascii=False)
         plan, _model = self._caller.call_validated('architect', system, ctx, validate_plan)
         return plan['improvements']
 
@@ -139,7 +140,7 @@ class ImproveRunner:
         return revised
 
     # ---------- main loop ----------
-    def improve(self, goal, files):
+    def improve(self, goal, files, history=None):
         if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
             raise ImproveError('Invalid goal')
         files = aw.validate_files(files)
@@ -159,7 +160,7 @@ class ImproveRunner:
                 continue
             green_run = 0
             before = sum(1 for c in checks if c['ok'])
-            improvements = self._analyse(state['goal'], files, checks)
+            improvements = self._analyse(state['goal'], files, checks, history)
             revised = self._apply(state['goal'], files, improvements)
             added = {f['path'] for f in revised} - {f['path'] for f in files}
             files = revised
