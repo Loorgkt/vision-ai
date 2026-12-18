@@ -2,6 +2,10 @@
 
 Gateway is intentionally minimal and must never be used in production.
 """
+import pytest
+
+pytest.importorskip('playwright.sync_api', reason='playwright not installed — PWA transport tests need a browser')
+
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
