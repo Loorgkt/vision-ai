@@ -76,6 +76,7 @@ class FreeModelGateway:
         last='unavailable'
         for model in model_router.HEALTH.order(role, self.models) or list(self.models):
             for attempt in range(self.attempts):
+                if attempt: time.sleep(3*attempt)  # backoff: ride out transient 429/524 blips
                 budget=16000 if role in ('developer','debugger') else 12000
                 body={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],
                       'stream':False,'max_tokens':budget}
@@ -102,7 +103,9 @@ class FreeModelGateway:
                     last=f'HTTP {error.code}'
                     model_router.HEALTH.mark_result(model, False, error=last)
                     if error.code not in (429,502,503,504,520,521,522,523,524): raise WorkflowError(last) from error
-                    if error.code != 429: break  # server-side failure: switch model now, no point retrying it
+                    if error.code != 429:
+                        time.sleep(2)  # brief pause before switching models on server-side failures
+                        break  # server-side failure: switch model now, no point retrying it
                 except (urllib.error.URLError,TimeoutError) as error:
                     last=type(error).__name__
                     model_router.HEALTH.mark_result(model, False, error=last)
