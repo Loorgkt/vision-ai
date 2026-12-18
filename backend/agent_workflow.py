@@ -12,10 +12,14 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import model_router  # noqa: E402  (R5: role routing + model health)
 
 BASE = 'https://blockrun.ai/api/v1'
 ALLOWED_MODELS = frozenset({'nvidia/nemotron-3.5-lightning', 'nvidia/nemotron-3-super-120b'})
@@ -47,7 +51,7 @@ class FreeModelGateway:
         self.attempts,self.timeout=attempts,timeout
         self.opener=urllib.request.build_opener(NoRedirect)
         self.verified=False
-        self._rot=0  # alternate allowlisted models so corrective retries hit the other one
+        self._rot=None  # legacy rotation removed: R5 routes by role with health fallback
 
     def verify_free_prices(self):
         req=urllib.request.Request(BASE+'/models',headers={'Accept':'application/json'})
@@ -70,8 +74,7 @@ class FreeModelGateway:
         if role not in ('architect','developer','debugger','reviewer'): raise WorkflowError('Unknown role')
         if len(system)+len(user)>200_000: raise WorkflowError('Model context exceeds configured limit')
         last='unavailable'
-        start=self._rot%len(self.models);self._rot=(start+1)%len(self.models)
-        for model in self.models[start:]+self.models[:start]:
+        for model in model_router.HEALTH.order(role, self.models) or list(self.models):
             for attempt in range(self.attempts):
                 budget=16000 if role in ('developer','debugger') else 12000
                 body={'model':model,'messages':[{'role':'system','content':system},{'role':'user','content':user}],
@@ -84,9 +87,11 @@ class FreeModelGateway:
                     headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
                 call_timeout=self.timeout if role in ('architect','reviewer') else self.timeout*2
                 try:
+                    started=time.time()
                     with self.opener.open(req,timeout=call_timeout) as response: raw=response.read(1_000_001)
                     if len(raw)>1_000_000: raise WorkflowError('Model response too large')
                     parsed=json.loads(raw);choice=parsed['choices'][0];text=choice['message']['content']
+                    model_router.HEALTH.mark_result(model, True, latency_ms=(time.time()-started)*1000)
                     if choice.get('finish_reason') in ('length','max_tokens'):
                         raise ModelOutputError('Model response truncated at token budget')
                     if not isinstance(text,str) or not text.strip(): raise ModelOutputError('Model returned empty content')
@@ -94,9 +99,12 @@ class FreeModelGateway:
                     return text,model
                 except urllib.error.HTTPError as error:
                     last=f'HTTP {error.code}'
+                    model_router.HEALTH.mark_result(model, False, error=last)
                     if error.code not in (429,502,503,504,520,521,522,523,524): raise WorkflowError(last) from error
+                    if error.code != 429: break  # server-side failure: switch model now, no point retrying it
                 except (urllib.error.URLError,TimeoutError) as error:
                     last=type(error).__name__
+                    model_router.HEALTH.mark_result(model, False, error=last)
                 except (ValueError,KeyError,IndexError,TypeError) as error:
                     raise ModelOutputError('Malformed model response') from error
                 if attempt+1<self.attempts:time.sleep(5)

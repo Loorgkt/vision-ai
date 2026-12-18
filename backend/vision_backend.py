@@ -540,19 +540,38 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
             if not re.fullmatch(r'https?://[^\s?#]+', base):
                 return self.reply(500, {'error': 'chat upstream misconfigured'})
             # Keyless provider only: no API keys or payment headers are ever loaded or forwarded.
-            request = urllib.request.Request(base + '/chat/completions',
-                data=json.dumps(body, ensure_ascii=False).encode(),
-                headers={'Content-Type': 'application/json',
-                         'Accept': 'text/event-stream' if body['stream'] else 'application/json'},
-                method='POST')
+            # R5: a disabled model is refused honestly; a failing model falls back to the other.
+            health = agent.model_router.HEALTH
+            pinned = body['model']
+            if health.snapshot()[pinned]['disabled']:
+                return self.reply(400, {'error': 'model disabled'})
+            candidates = [pinned] + [m for m in health.order('chat', agent.ALLOWED_MODELS) if m != pinned]
             opener = urllib.request.build_opener(agent.NoRedirect)
-            try:
-                response = opener.open(request, timeout=120)
-            except urllib.error.HTTPError as error:
-                payload = error.read(200_001)[:200_000] or b'{"error": "upstream error"}'
-                return self.reply_raw(error.code, 'application/json; charset=utf-8', payload)
-            except (urllib.error.URLError, TimeoutError, OSError):
-                return self.reply(502, {'error': 'model upstream unavailable'})
+            response = None
+            last = b'{"error": "model upstream unavailable"}'
+            last_code = 502
+            for model in candidates:
+                body['model'] = model
+                request = urllib.request.Request(base + '/chat/completions',
+                    data=json.dumps(body, ensure_ascii=False).encode(),
+                    headers={'Content-Type': 'application/json',
+                             'Accept': 'text/event-stream' if body['stream'] else 'application/json'},
+                    method='POST')
+                try:
+                    response = opener.open(request, timeout=120)
+                    health.mark_result(model, True)
+                    break
+                except urllib.error.HTTPError as error:
+                    payload = error.read(200_001)[:200_000] or b'{"error": "upstream error"}'
+                    health.mark_result(model, False, error='HTTP %s' % error.code)
+                    if error.code not in (429, 502, 503, 504, 520, 521, 522, 523, 524):
+                        return self.reply_raw(error.code, 'application/json; charset=utf-8', payload)
+                    last = payload
+                    last_code = error.code
+                except (urllib.error.URLError, TimeoutError, OSError) as error:
+                    health.mark_result(model, False, error=type(error).__name__)
+            if response is None:
+                return self.reply_raw(last_code, 'application/json; charset=utf-8', last)
             with response:
                 if not body['stream']:
                     payload = response.read(1_000_001)
@@ -638,6 +657,14 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
             if path == '/health': return self.reply(200, {'status': 'ok', 'executor': 'disabled',
                                                           'trusted_execution': 'limited',
                                                           'untrusted_execution': 'disabled'})
+            if path == '/models':
+                agent = load_agent_module()
+                health = agent.model_router.HEALTH
+                snap = health.snapshot()
+                routing = {role: health.order(role, agent.ALLOWED_MODELS)
+                           for role in ('architect', 'developer', 'debugger', 'reviewer', 'chat')}
+                return self.reply(200, {'models': [{'id': mid, **entry} for mid, entry in snap.items()],
+                                        'routing': routing})
             if path == '/jobs': return self.reply(200, {'jobs': store.list_jobs()})
             if projects is not None:
                 try:
@@ -686,6 +713,28 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 except (ValueError, UnicodeDecodeError, RecursionError) as error:
                     return self.reply(400, {'error': str(error)[:200] or 'invalid request'})
                 return reply if reply is not None else self.reply(404, {'error': 'not found'})
+            if path == '/models':
+                try:
+                    length = int(self.headers.get('Content-Length', ''))
+                except ValueError:
+                    return self.reply(400, {'error': 'invalid body size'})
+                if not 0 < length <= MAX_BODY: return self.reply(413, {'error': 'invalid body size'})
+                raw = self.rfile.read(length)
+                if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
+                try:
+                    obj = json.loads(raw)
+                except (ValueError, UnicodeDecodeError, RecursionError):
+                    return self.reply(400, {'error': 'invalid request'})
+                action = obj.get('action') if isinstance(obj, dict) else None
+                model = obj.get('model') if isinstance(obj, dict) else None
+                if action not in ('disable', 'enable') or not isinstance(model, str):
+                    return self.reply(400, {'error': 'Expected an object with model and action disable|enable'})
+                agent = load_agent_module()
+                try:
+                    agent.model_router.HEALTH.set_disabled(model, action == 'disable')
+                except ValueError as error:
+                    return self.reply(404, {'error': str(error)})
+                return self.reply(200, {'model': model, 'action': action})
             if path in ('/chat/completions', '/v1/chat/completions'):
                 if self.headers.get('Transfer-Encoding'): return self.reply(400, {'error': 'transfer encoding unsupported'})
                 try:
@@ -748,6 +797,8 @@ def main():
                                                                           projects_store, projects_mod))
         server.daemon_threads = True
         worker.start()
+        prober = load_agent_module().model_router.HealthProbeThread()
+        prober.start()
         def shutdown(*_): threading.Thread(target=server.shutdown, daemon=True).start()
         signal.signal(signal.SIGTERM, shutdown); signal.signal(signal.SIGINT, shutdown)
         print(f'VISION backend listening on {args.bind}:{server.server_port}; '
@@ -755,6 +806,7 @@ def main():
         server.serve_forever(poll_interval=0.1)
     finally:
         worker.stop()
+        if 'prober' in locals(): prober.stop()
         if 'server' in locals(): server.server_close()
         store.close()
 

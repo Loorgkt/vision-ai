@@ -139,9 +139,13 @@ def test_model_newline_artifact_normalized_for_python_only():
     multi=m.validate_files([{'path':'z.py','content':'a=1\nb="c\\nd"'}])
     assert multi[0]['content']=='a=1\nb="c\\nd"'  # real file: escapes untouched
 
-def test_gateway_rotates_between_allowlisted_models(monkeypatch):
+def test_gateway_routes_by_role_and_falls_back(monkeypatch):
+    # R5 contract: heavy roles prefer the powerful model, light roles the fast
+    # one, and a failing first choice falls back to the other model (the old
+    # blind rotation contract was replaced by role routing with health).
     import io,urllib.error
     seen=[]
+    fail_first=set()
     class Response:
         def __init__(self,body):self.body=body
         def __enter__(self):return self
@@ -155,12 +159,23 @@ def test_gateway_rotates_between_allowlisted_models(monkeypatch):
                     {'id':'nvidia/nemotron-3-super-120b','pricing':{'input':0,'output':0}}]}).encode())
             body=json.load(__import__('io').BytesIO(req.data))
             seen.append(body['model'])
+            if body['model'] in fail_first:
+                raise urllib.error.HTTPError(req.full_url, 503, 'down', {}, None)
             return Response(json.dumps({'choices':[{'message':{'content':'ok'}}]}).encode())
     monkeypatch.setattr(m.time,'sleep',lambda _:None)
+    monkeypatch.setattr(m.model_router,'HEALTH',m.model_router.HealthRegistry())
     g=m.FreeModelGateway()
     g.opener=Opener()
-    for _ in range(4):g.complete('architect','s','u')
-    assert seen[0]!=seen[1] and seen[1]!=seen[2] and seen==[seen[0],seen[1],seen[0],seen[1]]
+    for _ in range(3):g.complete('architect','s','u')
+    assert seen==['nvidia/nemotron-3-super-120b']*3  # heavy role -> powerful first
+    seen.clear()
+    for _ in range(2):g.complete('reviewer','s','u')
+    assert seen==['nvidia/nemotron-3.5-lightning']*2  # light role -> fast first
+    seen.clear()
+    fail_first.add('nvidia/nemotron-3-super-120b')
+    text,_=g.complete('architect','s','u')
+    assert text=='ok'  # task still completed by the second model
+    assert seen==['nvidia/nemotron-3-super-120b','nvidia/nemotron-3.5-lightning']
 
 def test_truncated_response_is_content_error_and_corrected(monkeypatch):
     class Response:
