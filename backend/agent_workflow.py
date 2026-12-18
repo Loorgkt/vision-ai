@@ -94,7 +94,7 @@ class FreeModelGateway:
                     return text,model
                 except urllib.error.HTTPError as error:
                     last=f'HTTP {error.code}'
-                    if error.code not in (429,502,503,504): raise WorkflowError(last) from error
+                    if error.code not in (429,502,503,504,520,521,522,523,524): raise WorkflowError(last) from error
                 except (urllib.error.URLError,TimeoutError) as error:
                     last=type(error).__name__
                 except (ValueError,KeyError,IndexError,TypeError) as error:

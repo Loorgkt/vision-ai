@@ -325,13 +325,14 @@ class CreatorStudio(AppStudio):
         return state
 
     def _checks_with_repair(self, state):
-        for round_index in range(3):
+        repair_budget = self.max_repairs + (1 if len(state['files']) > 8 else 0)
+        for round_index in range(repair_budget + 1):
             checks = self.run_checks(state)
             state.setdefault('check_rounds', []).append(checks)
             if all(c['ok'] for c in checks):
                 return checks
             failure = [c for c in checks if not c['ok']]
-            if state['repairs'] >= self.max_repairs or self.kind in STATIC_ONLY_KINDS:
+            if state['repairs'] >= repair_budget or self.kind in STATIC_ONLY_KINDS:
                 return checks
             revised, model = self._validated('debugger',
                 'Return only {"files":[{"path":"...","content":"full text"}]} containing ONLY the files you '
@@ -340,7 +341,7 @@ class CreatorStudio(AppStudio):
                 'pass. Keep tests hermetic (tempfile for state, port 0). Keep the response compact; some '
                 'checks ran the code in a limited environment.',
                 json.dumps({'goal': state['goal'], 'files': state['files'],
-                            'real_failures': _trim(failure)},
+                            'real_failures': _trim(failure, 4000)},
                            ensure_ascii=False),
                 lambda d: self._valid_overlay(d, state['files']))
             state['files'] = revised
