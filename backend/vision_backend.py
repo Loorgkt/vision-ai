@@ -18,6 +18,7 @@ import os
 import re
 import signal
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -687,6 +688,10 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                            for role in ('architect', 'developer', 'debugger', 'reviewer', 'chat')}
                 return self.reply(200, {'models': [{'id': mid, **entry} for mid, entry in snap.items()],
                                         'routing': routing})
+            if path == '/version':
+                return self.reply(200, {'build': os.environ.get('RAILWAY_GIT_COMMIT_SHA', 'dev')[:7],
+                                        'commit': os.environ.get('RAILWAY_GIT_COMMIT_SHA', 'unknown'),
+                                        'python': sys.version.split()[0]})
             if path == '/platforms':
                 engines = _load_sibling('vision_engines', 'engines.py')
                 return self.reply(200, engines.platform_matrix())

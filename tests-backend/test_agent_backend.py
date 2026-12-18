@@ -165,6 +165,8 @@ def test_real_http_rejects_missing_consent_and_reports_executor_disabled(tmp_pat
                 return e.code, json.loads(e.read())
 
         assert request('/health')[1]['executor'] == 'disabled'
+        version_status, version_data = request('/version')
+        assert version_status == 200 and 'build' in version_data
         status, data = request('/jobs', {'kind': 'agent_run', 'payload': {'goal': 'demo'}})
         assert status == 400 and 'allow_external_model' in data['error']
         status, data = request('/jobs', {'kind': 'agent_run', 'payload': {'goal': 'demo', 'allow_external_model': False}})
