@@ -177,6 +177,31 @@ def test_gateway_routes_by_role_and_falls_back(monkeypatch):
     assert text=='ok'  # task still completed by the second model
     assert seen==['nvidia/nemotron-3-super-120b','nvidia/nemotron-3.5-lightning']
 
+def test_gateway_reports_the_served_model(monkeypatch):
+    # Honesty: when the provider answers under a different model id than the
+    # requested one, callers must receive the served id, not the requested one.
+    import io
+    class Response:
+        def __init__(self,body):self.body=body
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def read(self,n):return self.body
+    class Opener:
+        def open(self,req,timeout):
+            if req.full_url.endswith('/models'):
+                return Response(json.dumps({'data':[
+                    {'id':'nvidia/nemotron-3.5-lightning','pricing':{'input':0,'output':0}},
+                    {'id':'nvidia/nemotron-3-super-120b','pricing':{'input':0,'output':0}}]}).encode())
+            return Response(json.dumps({'choices':[{'message':{'content':'ok'}}],
+                                        'model':'provider/actually-served'}).encode())
+    monkeypatch.setattr(m.time,'sleep',lambda _:None)
+    monkeypatch.setattr(m.model_router,'HEALTH',m.model_router.HealthRegistry())
+    g=m.FreeModelGateway(models=('nvidia/nemotron-3.5-lightning',))
+    g.opener=Opener()
+    text,served=g.complete('architect','s','u')
+    assert text=='ok' and served=='provider/actually-served'
+
+
 def test_truncated_response_is_content_error_and_corrected(monkeypatch):
     class Response:
         def __init__(self,body):self.body=body

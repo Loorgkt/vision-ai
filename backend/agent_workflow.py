@@ -92,11 +92,12 @@ class FreeModelGateway:
                     if len(raw)>1_000_000: raise WorkflowError('Model response too large')
                     parsed=json.loads(raw);choice=parsed['choices'][0];text=choice['message']['content']
                     model_router.HEALTH.mark_result(model, True, latency_ms=(time.time()-started)*1000)
+                    served=parsed.get('model') if isinstance(parsed.get('model'),str) else ''
                     if choice.get('finish_reason') in ('length','max_tokens'):
                         raise ModelOutputError('Model response truncated at token budget')
                     if not isinstance(text,str) or not text.strip(): raise ModelOutputError('Model returned empty content')
                     if len(text)>180_000: raise ModelOutputError('Model output too large')
-                    return text,model
+                    return text,(served[:200] or model)  # honest label: report the model the provider actually served
                 except urllib.error.HTTPError as error:
                     last=f'HTTP {error.code}'
                     model_router.HEALTH.mark_result(model, False, error=last)
