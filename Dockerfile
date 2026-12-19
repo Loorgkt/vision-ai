@@ -6,6 +6,12 @@ RUN pip install --no-cache-dir pillow==13.0.0 && \
     apt-get update && apt-get install -y --no-install-recommends ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
+# Playwright headless Chromium for the safe web_control module (module 6).
+# The engine itself imports playwright lazily and reports an honest refusal
+# when the browser cannot run in the current deployment.
+RUN pip install --no-cache-dir playwright==1.63.0 && \
+    playwright install --with-deps chromium-headless-shell
+
 # Non-root runtime user for file ownership; process runs as root (see below).
 RUN useradd --create-home --uid 10001 vision
 WORKDIR /app
