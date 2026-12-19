@@ -113,9 +113,9 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         quality_result = quality.run_quality(
             state['files'], executor_factory=executor_factory,
             allow_trusted_execution=executor_factory is not None)
-        findings = quality_result.get('findings') or []
         journal.add('quality', 'general checks executed',
-                    findings=len(findings), tool_calls=quality_result.get('tool_calls'))
+                    findings=quality_result.get('findings'),
+                    tool_calls=quality_result.get('tool_calls'))
     except Exception as error:
         journal.add('quality', 'general checks failed to run: %s' % str(error)[:120], ok=False)
 

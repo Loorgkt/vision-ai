@@ -344,6 +344,15 @@ class PlanExecutor:
                         {'spec': 'generate', 'ok': False, 'detail': str(error)[:200]})
                     events.append({'phase': 'generate-error', 'task': task['id'],
                                    'error': str(error)[:200]})
+                    if replan:
+                        replan = False
+                        prev_status = {t['id']: t['status'] for t in board['tasks']}
+                        board, model = self.plan_board(goal, previous=board)
+                        for t in board['tasks']:
+                            if prev_status.get(t['id']) == 'done':
+                                t['status'] = 'done'
+                        events.append({'phase': 'replan', 'model': model,
+                                       'tasks': len(board['tasks']), 'after': 'generate-error'})
                     continue
                 accumulated.extend(task_files)
                 have |= {f['path'] for f in task_files}

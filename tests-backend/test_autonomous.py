@@ -65,8 +65,10 @@ def test_full_cycle_composes_engines_and_journals():
     result, gw = run()
     assert result['ok'] is True
     assert result['status_counts']['done'] == 2
-    # quality + build steps ran
+    # quality + build steps ran (and the quality journal line is the success one)
     assert result['quality'] is not None
+    qstep = next(e for e in result['journal'] if e['phase'] == 'quality')
+    assert qstep['detail'] == 'general checks executed', qstep
     assert result['build']['ok'] and result['build']['artifact']['name'].endswith('tar.gz')
     phases = [e['phase'] for e in result['journal']]
     assert 'knowledge' in phases and 'plan-engine' in phases
