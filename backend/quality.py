@@ -126,53 +126,79 @@ def _detect_service(files):
     return None
 
 
+def _detect_env_needs(content):
+    """Startup env keys the service reads (os.environ['X'] / .get('X'))."""
+    keys = set()
+    for match in re.finditer(r'''os\.environ\[\s*["']([A-Z_][A-Z0-9_]*)["']\s*\]''', content):
+        keys.add(match.group(1))
+    for match in re.finditer(r'''os\.environ\.get\(\s*["']([A-Z_][A-Z0-9_]*)["']''', content):
+        keys.add(match.group(1))
+    return keys
+
+
 def perf_probe(files, executor_factory, requests=20, warmup=3):
     """Start the project's HTTP service in the sandbox and measure real
-    loopback response times. Requires an executor factory (trusted mode)."""
+    loopback response times. Requires an executor factory (trusted mode).
+    Any HTTP status — including 404/500 — proves the service is answering."""
     entry = _detect_service(files)
     if not entry:
         return {'probe': 'skipped', 'reason': 'no http service detected', 'requests': 0}
     project_dir = Path(tempfile.mkdtemp(prefix='quality_perf_'))
+    entry_content = ''
     for f in files:
         target = project_dir / f['path']
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(f['content'])
+        if f['path'] == entry:
+            entry_content = f['content']
 
     import socket
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         port = probe.getsockname()[1]
 
-    executor = executor_factory(project_dir)
+    extra_env = {}
+    for key in _detect_env_needs(entry_content):
+        if re.search(r'URL|BASE|HOST|ENDPOINT', key):
+            extra_env[key] = 'http://127.0.0.1:9'
+        else:
+            extra_env[key] = 'quality-probe-placeholder'
+    executor = executor_factory(project_dir, extra_env)
     server = executor.spawn([sys.executable, entry, '--port', str(port)])
     timings, statuses, error = [], [], None
+
+    def fetch():
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:%d/' % port, timeout=5) as resp:
+                resp.read(4000)
+                return resp.status
+        except urllib.error.HTTPError as err:
+            # The service answered with an HTTP error status — it IS up.
+            err.read(4000)
+            return err.code
+        except Exception as err:  # noqa: BLE001 - connection failures only
+            return err
+
     try:
         deadline = time.time() + 15
-        ready = False
         while time.time() < deadline:
-            try:
-                with urllib.request.urlopen('http://127.0.0.1:%d/' % port, timeout=2) as resp:
-                    statuses.append(resp.status)
-                ready = True
+            outcome = fetch()
+            if isinstance(outcome, int):
+                statuses.append(outcome)
                 break
-            except Exception:  # noqa: BLE001 - readiness polling
-                time.sleep(0.2)
-        if not ready:
-            error = 'service did not answer within 15s'
+            time.sleep(0.2)
         else:
+            error = 'service did not answer within 15s (%s)' % outcome
+        if statuses:
             for _ in range(warmup):
-                try:
-                    urllib.request.urlopen('http://127.0.0.1:%d/' % port, timeout=5).read(200)
-                except Exception:  # noqa: BLE001
-                    pass
+                fetch()
             for _ in range(requests):
                 started = time.time()
-                try:
-                    with urllib.request.urlopen('http://127.0.0.1:%d/' % port, timeout=5) as resp:
-                        resp.read(4000)
-                        statuses.append(resp.status)
-                except Exception as err:  # noqa: BLE001
-                    error = 'request failed: %s' % err
+                outcome = fetch()
+                if isinstance(outcome, int):
+                    statuses.append(outcome)
+                else:
+                    error = 'request failed: %s' % outcome
                 timings.append(round((time.time() - started) * 1000, 2))
     finally:
         server.terminate()

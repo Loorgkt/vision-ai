@@ -142,10 +142,10 @@ if __name__ == "__main__":
     main()
 '''
 
-    def factory(project_dir):
+    def factory(project_dir, extra_env=None):
         from restricted_executor import RestrictedExecutor
         return RestrictedExecutor(project_dir, cpu_seconds=20, wall_seconds=40,
-                                  memory_mb=128, network='host')
+                                  memory_mb=128, network='host', extra_env=extra_env or {})
 
     result = quality.perf_probe([{'path': 'app.py', 'content': service}], factory, requests=20)
     assert result['probe'] == 'ok', result

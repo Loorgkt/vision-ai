@@ -85,10 +85,10 @@ record('security_findings_cross_verified', all(notes) and isinstance(sec, list),
 
 # 3. complexity metrics are numbers with path anchors
 comp = cats.get('complexity', [])
-ok_comp = all(('path' in c) for c in comp) and any(c.get('problems') for c in comp) or not comp
-record('complexity_metrics_present', ok_comp and all(
-    isinstance(c.get('lines', 0), int) for c in comp if c.get('function')),
-    'entries=%d' % len(comp))
+fn_entries = [c for c in comp if c.get('function')]
+record('complexity_metrics_present', bool(fn_entries) and all(
+    isinstance(c.get('lines'), int) and isinstance(c.get('complexity'), int) for c in fn_entries),
+    'entries=%d sample=%s' % (len(fn_entries), json.dumps(fn_entries[0], ensure_ascii=False)[:140] if fn_entries else None))
 
 # 4. architecture report honest
 arch = cats.get('architecture', {})

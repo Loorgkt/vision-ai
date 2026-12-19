@@ -409,10 +409,11 @@ class Worker:
                     quality = _load_sibling('vision_quality', 'quality.py')
                     executor_factory = None
                     if payload['allow_trusted_execution']:
-                        def executor_factory(project_dir):
+                        def executor_factory(project_dir, extra_env=None):
                             from restricted_executor import RestrictedExecutor
                             return RestrictedExecutor(project_dir, cpu_seconds=30, wall_seconds=60,
-                                                      memory_mb=192, network='host')
+                                                      memory_mb=192, network='host',
+                                                      extra_env=extra_env or {})
                     result = quality.run_quality(payload['files'],
                                                  executor_factory=executor_factory,
                                                  allow_trusted_execution=payload['allow_trusted_execution'])
