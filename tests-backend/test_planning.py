@@ -129,3 +129,41 @@ def test_validate_plan_run_shapes():
     with pytest.raises(ValueError):
         vb.validate_plan_run({'goal': 'x', 'allow_external_model': True, 'allow_trusted_execution': True,
                               'extra': 1})
+
+
+def test_tests_verify_scoped_to_task_files():
+    def factory(project_dir):
+        from restricted_executor import RestrictedExecutor
+        return RestrictedExecutor(project_dir, cpu_seconds=20, wall_seconds=40,
+                                  memory_mb=128, network='none')
+
+    files = [
+        {'path': 'a.py', 'content': 'VA = 1\n'},
+        {'path': 'test_a.py', 'content': 'import unittest, a\n\nclass T(unittest.TestCase):\n'
+                                         '    def test_a(self):\n        self.assertEqual(a.VA, 1)\n'},
+        {'path': 'broken.py', 'content': 'import missing_module_xyz\n'},
+        {'path': 'test_broken.py', 'content': 'import unittest, broken\n\nclass T(unittest.TestCase):\n'
+                                              '    def test_b(self):\n        assert True\n'},
+    ]
+    # scoped to task A only: the broken module must NOT affect this task
+    outcomes = planning.run_verify(['tests'], files, factory, scope=['a.py', 'test_a.py'])
+    assert outcomes[0]['ok'] is True, outcomes
+    # unscoped aggregate run DOES see the broken module
+    outcomes = planning.run_verify(['tests'], files, factory)
+    assert outcomes[0]['ok'] is False
+
+
+def test_failed_task_does_not_block_other_branches(tmp_path):
+    first = board(
+        task('t1', files=['a.py'], verify=['file:missing.py']),
+        task('t2', files=['b.py'], verify=['file:b.py']))
+    gw = tc.Fake({'architect': [first],
+                  'developer': [{'files': [{'path': 'a.py', 'content': 'A = 1\n'}]},
+                                {'files': [{'path': 'b.py', 'content': 'B = 2\n'}]}]})
+    runner = planning.PlanExecutor(gw, tmp_path / 'w')
+    state = runner.run('two branches')
+    statuses = {t['id']: t['status'] for t in state['board']['tasks']}
+    assert statuses['t1'] == 'failed'
+    assert statuses['t2'] == 'done'  # independent work continues
+    assert state['all_done'] is False
+    assert state['blocked'] == []

@@ -111,8 +111,12 @@ def ready_tasks(board):
             if t['status'] == 'pending' and all(status[d] == 'done' for d in t['deps'])]
 
 
-def run_verify(verify, files, executor_factory=None):
-    """Real verification: file presence, registry tools, real unittest runs."""
+def run_verify(verify, files, executor_factory=None, scope=None):
+    """Real verification: file presence, registry tools, real unittest runs.
+
+    `scope` limits 'tests' verification to the task's own test modules so a
+    task is never blocked by modules that later tasks have not generated yet;
+    without scope the full suite runs (aggregate checks)."""
     outcomes = []
     by_path = {f['path']: f['content'] for f in files}
     for spec in verify:
@@ -129,7 +133,7 @@ def run_verify(verify, files, executor_factory=None):
             bad = [e for e in result.get('errors', []) if e]
             outcomes.append({'spec': spec, 'ok': result.get('ok', False) and not bad,
                              'detail': (result.get('errors') or result.get('findings') or [])[:3]})
-        elif spec == 'tests':
+        elif spec == 'tests' or spec.startswith('tests:'):
             if executor_factory is None:
                 outcomes.append({'spec': spec, 'ok': False, 'detail': 'trusted execution not granted'})
                 continue
@@ -140,8 +144,23 @@ def run_verify(verify, files, executor_factory=None):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(f['content'])
             executor = executor_factory(project_dir)
-            result = executor.run([sys.executable, '-m', 'unittest', 'discover', '-s', '.',
-                                   '-p', 'test_*.py'])
+            if spec.startswith('tests:'):
+                wanted = spec[6:].split(',')
+            elif scope is not None:
+                wanted = list(scope)
+            else:
+                wanted = None
+            if wanted is not None:
+                modules = [p[:-3].replace('/', '.') for p in wanted
+                           if p in by_path and Path(p).name.startswith('test_')]
+                if not modules:
+                    outcomes.append({'spec': spec, 'ok': False,
+                                     'detail': 'no test modules in task scope %s' % wanted})
+                    continue
+                argv = [sys.executable, '-m', 'unittest'] + modules
+            else:
+                argv = [sys.executable, '-m', 'unittest', 'discover', '-s', '.', '-p', 'test_*.py']
+            result = executor.run(argv)
             outcomes.append({'spec': spec, 'ok': result.exit_code == 0 and not result.timed_out,
                              'detail': (result.stderr or result.stdout or '')[-400:]})
         else:
@@ -204,6 +223,7 @@ class PlanExecutor:
         accumulated = [dict(f) for f in files or []]
         have = {f['path'] for f in accumulated}
         verify_log = {}
+        failed_ids = set()
 
         for _ in range(MAX_TASKS * 2):
             pending = ready_tasks(board)
@@ -218,27 +238,38 @@ class PlanExecutor:
                 accumulated.extend(task_files)
                 have |= {f['path'] for f in task_files}
                 events.append({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model})
-            outcomes = run_verify(task['verify'], accumulated, self.executor_factory)
+            outcomes = run_verify(task['verify'], accumulated, self.executor_factory,
+                                  scope=task['files'])
             verify_log[task['id']] = outcomes
             if all(o['ok'] for o in outcomes):
                 task['status'] = 'done'
                 events.append({'phase': 'verify', 'task': task['id'], 'ok': True})
             else:
                 task['status'] = 'failed'
+                failed_ids.add(task['id'])
                 events.append({'phase': 'verify', 'task': task['id'], 'ok': False,
                                'failed': [o['spec'] for o in outcomes if not o['ok']]})
                 if replan:
-                    replan = False  # exactly one re-planning round
+                    # exactly one re-planning round for the whole run
+                    replan = False
                     prev_status = {t['id']: t['status'] for t in board['tasks']}
                     board, model = self.plan_board(goal, previous=board)
                     for t in board['tasks']:
                         if prev_status.get(t['id']) == 'done':
                             t['status'] = 'done'
+                    # failed ids re-enter the new board as the architect decides —
+                    # one honest retry under the re-planned shape
                     events.append({'phase': 'replan', 'model': model, 'tasks': len(board['tasks'])})
-                else:
-                    break
+                # a failed task never blocks the engine: the loop continues with
+                # other ready tasks; dependents of failed tasks are reported as
+                # blocked instead of silently stalling.
 
+        # aggregate check: the FULL suite once at the end when nothing failed
         status_counts = {s: sum(1 for t in board['tasks'] if t['status'] == s) for s in STATUSES}
+        blocked = sorted(t['id'] for t in board['tasks'] if t['status'] == 'pending')
+        final_tests = None
+        if status_counts['failed'] == 0 and status_counts['pending'] == 0 and accumulated:
+            final_tests = run_verify(['tests'], accumulated, self.executor_factory)
         return {'board': board, 'files': accumulated, 'verify': verify_log, 'events': events,
-                'status_counts': status_counts,
+                'status_counts': status_counts, 'blocked': blocked, 'final_tests': final_tests,
                 'all_done': status_counts['failed'] == 0 and status_counts['pending'] == 0}
