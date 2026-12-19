@@ -79,3 +79,23 @@ def test_validate_autonomous_run_rejects_bad_l3_fields():
         except ValueError:
             continue
         raise AssertionError('accepted invalid payload: %r' % bad)
+
+
+def test_dead_provider_yields_structured_result_not_a_crash(tmp_path):
+    """Final validation: a 429 storm must produce a structured, auditable
+    run result (journal + honest ok=False), never an unhandled exception."""
+    import importlib
+    auton = importlib.import_module('autonomous')
+
+    class StormGateway:
+        def complete(self, *a, **k):
+            raise RuntimeError('Model unavailable: HTTP 429')
+
+    out = auton.run_autonomous('Build a notes app',
+                               {'goal': 'Build a notes app', 'allow_external_model': True},
+                               StormGateway(), tmp_path)
+    assert out['ok'] is False
+    assert out['failed_phase'] == 'design'
+    assert out['status_counts'] == {'unverified': 1}
+    assert out['journal'], 'failures must be journaled'
+    assert '429' in out['error']

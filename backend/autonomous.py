@@ -141,29 +141,41 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     if resume:
         journal.add('memory', 'resume context loaded')
 
-    # ---- 1) requirements ----
-    requirements = intelligence.analyze_requirements(goal, gateway)
-    journal.add('requirements', 'requirements analyzed',
-                functional=len(requirements['functional']),
-                risks=len(requirements['risks']), model=requirements.get('model'))
-
-    # ---- 2) architecture with compared alternatives ----
-    design = intelligence.design_architecture(goal, requirements, gateway,
-                                              existing=existing_map)
-    journal.add('architecture', 'design produced',
-                components=[c['name'] for c in design['components']],
-                choices=[c['chosen'] for c in design['technology_choices']],
-                model=design.get('model'))
-
-    # ---- 3) self-check + one bounded refinement ----
-    review = intelligence.self_check_design(goal, requirements, design, gateway)
-    journal.add('design-review', 'review verdict: %s' % review['verdict'],
-                issues=review['issues'][:5], model=review.get('model'))
-    if review['verdict'] == 'revise' and review['issues']:
-        design = intelligence.refine_design(goal, requirements, design, review, gateway)
-        journal.add('architecture', 'design refined after review',
+    # ---- 1..3) requirements, architecture, self-check ----
+    # A dead provider must yield a STRUCTURED, auditable result — never an
+    # unhandled exception (surfaced by the final validation run).
+    try:
+        requirements = intelligence.analyze_requirements(goal, gateway)
+        journal.add('requirements', 'requirements analyzed',
+                    functional=len(requirements['functional']),
+                    risks=len(requirements['risks']), model=requirements.get('model'))
+        design = intelligence.design_architecture(goal, requirements, gateway,
+                                                  existing=existing_map)
+        journal.add('architecture', 'design produced',
                     components=[c['name'] for c in design['components']],
+                    choices=[c['chosen'] for c in design['technology_choices']],
                     model=design.get('model'))
+        review = intelligence.self_check_design(goal, requirements, design, gateway)
+        journal.add('design-review', 'review verdict: %s' % review['verdict'],
+                    issues=review['issues'][:5], model=review.get('model'))
+        if review['verdict'] == 'revise' and review['issues']:
+            design = intelligence.refine_design(goal, requirements, design, review, gateway)
+            journal.add('architecture', 'design refined after review',
+                        components=[c['name'] for c in design['components']],
+                        model=design.get('model'))
+    except Exception as error:
+        journal.add('design', 'design phase failed: %s' % str(error)[:160], ok=False)
+        out = {
+            'ok': False, 'files': [], 'status_counts': {'unverified': 1}, 'verify': {},
+            'quality': {}, 'engine_checks': {}, 'diagnostics': [], 'artifact': None,
+            'board': {'goal': goal, 'tasks': [], 'parallel': False},
+            'decision_log': log.entries(),
+            'journal': list(journal.entries),
+            'failed_phase': 'design', 'error': str(error)[:200],
+        }
+        if project_id:
+            out['memory'] = memory.project_snapshot(project_id)
+        return out
 
     log.from_design(design)
     if project_id:
