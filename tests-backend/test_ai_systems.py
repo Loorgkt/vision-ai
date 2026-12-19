@@ -383,3 +383,16 @@ def test_batch_tolerates_flat_map_reply(tmp_path):
     state = studio.build('module with tests')
     paths = sorted(f['path'] for f in state['files'])
     assert paths == ['main.py', 'test_main.py']
+
+
+def test_extract_files_pairs_salvages_broken_envelope():
+    broken = ('garbage before {"files": [{"path": "app.py", "content": "print(1)\\n"}, '
+              '{"path": "test_app.py", "content": "def test_x():\\n    assert True\\n"}]} trailing junk {')
+    data = creators.aw.extract_files_pairs(broken)
+    assert data and [f['path'] for f in data['files']] == ['app.py', 'test_app.py']
+    assert data['files'][0]['content'] == 'print(1)\n'
+
+
+def test_extract_files_pairs_skips_truncated_string():
+    broken = '{"files": [{"path": "app.py", "content": "cut off mid string without end'
+    assert creators.aw.extract_files_pairs(broken) is None

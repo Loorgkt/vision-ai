@@ -126,6 +126,31 @@ def _load_json(candidate):
     return json.loads(candidate,parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
 
 
+def extract_files_pairs(text):
+    """Last-resort salvage for file manifests: a broken JSON envelope around
+    well-escaped {"path": ..., "content": ...} pairs must not lose the files.
+    Every string is decoded strictly with raw_decode, so a truncated content
+    string is skipped instead of silently corrupted."""
+    dec = json.JSONDecoder()
+    pairs = []
+    seen = set()
+    for match in re.finditer(r'"path"\s*:\s*', text):
+        try:
+            path, cursor = dec.raw_decode(text, match.end())
+            if not isinstance(path, str) or path in seen:
+                continue
+            head = re.search(r'"content"\s*:\s*', text[cursor:])
+            if not head:
+                continue
+            content, _ = dec.raw_decode(text, cursor + head.end())
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(content, str):
+            seen.add(path)
+            pairs.append({'path': path, 'content': content})
+    return {'files': pairs} if pairs else None
+
+
 def parse_json(text):
     if not isinstance(text,str) or len(text)>180_000:raise ModelOutputError('Invalid or oversized model output')
     text=text.strip()
@@ -158,6 +183,9 @@ def parse_json(text):
             continue
         if isinstance(data,(dict,list)):return data
     hint=' (reply looks truncated; keep files compact)' if text.count('{')>text.count('}') or not text.rstrip().endswith('}') else ''
+    salvaged = extract_files_pairs(text)
+    if salvaged:
+        return salvaged
     snippet=re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]',' ',text)[:160]
     raise ModelOutputError('Model returned invalid JSON'+hint+'; got: '+snippet)
 

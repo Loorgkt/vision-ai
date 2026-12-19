@@ -538,10 +538,12 @@ class CreatorStudio(AppStudio):
             small_prompt=' Shape: {"files":[{"path":"relative/path","content":"full text"}]} matching the '
             'requirements EXACTLY (required entry/test files listed in the goal). Tests must be hermetic and '
             're-runnable: tempfile for all file state, bind sockets to port 0 (never a fixed port), pass '
-            'repeatedly in any order. No secrets; never claim tests ran.',
+            'repeatedly in any order. No secrets; never claim tests ran. Plain JSON escaping; '
+            'keep each file under 250 lines.',
             batch_prompt=' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY the '
             'files listed in "generate_only", full content, consistent with "files_done" and the requirements. '
-            'Hermetic tests (tempfile for all file state, bind sockets to port 0). No secrets; never claim tests ran.',
+            'Hermetic tests (tempfile for all file state, bind sockets to port 0). No secrets; never claim '
+            'tests ran. Plain JSON escaping; keep each file under 250 lines.',
             validate_full=self._valid_files,
             validate_batch=lambda lst: aw.validate_files(lst),
             max_batch=2, batch_always=bool(manifest))
