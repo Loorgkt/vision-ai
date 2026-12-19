@@ -159,6 +159,23 @@ def validate_understand_run(payload):
     return True
 
 
+def validate_build_run(payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected an object')
+    allowed = {'kind', 'files', 'name'}
+    if not set(payload) <= allowed or 'kind' not in payload or 'files' not in payload:
+        raise ValueError('Unexpected build_run fields')
+    if payload['kind'] not in ('web_static', 'pwa', 'godot_pc', 'android_context',
+                               'docker_context', 'unity_build', 'roblox_build'):
+        raise ValueError('Unknown build kind')
+    if not isinstance(payload['files'], list) or not payload['files']:
+        raise ValueError('files must be a non-empty list')
+    name = payload.get('name', 'app')
+    if not isinstance(name, str) or not 1 <= len(name) <= 64:
+        raise ValueError('invalid name')
+    return payload
+
+
 def validate_quality_run(payload):
     # Quality Engine (module 1): deterministic analysis — no model calls.
     # Static categories are safe; the performance probe executes the project's
@@ -333,6 +350,8 @@ class Store:
             validate_understand_run(payload)
         elif kind == 'plan_run':
             validate_plan_run(payload)
+        elif kind == 'build_run':
+            validate_build_run(payload)
         elif kind == 'image_job':
             validate_image_job(payload)
         elif kind == 'video_job':
@@ -461,6 +480,10 @@ class Worker:
                     runner = planning.PlanExecutor(factory(), work_root, executor_factory=executor_factory)
                     result = runner.run(payload['goal'], board=payload.get('board'),
                                         files=payload.get('files'))
+                elif kind == 'build_run':
+                    builders = _load_sibling('vision_builders', 'builders.py')
+                    result = builders.build_bundle(payload['kind'], payload['files'],
+                                                  name=payload.get('name', 'app'))
                 elif kind == 'quality_run':
                     quality = _load_sibling('vision_quality', 'quality.py')
                     executor_factory = None
@@ -906,7 +929,7 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run'):
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run', 'build_run'):
                     return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run, quality_run, understand_run and plan_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):

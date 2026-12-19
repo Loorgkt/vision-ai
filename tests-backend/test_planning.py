@@ -207,3 +207,40 @@ def test_scope_matching_handles_package_imports():
     ]
     scope = planning._test_scope_for(['task_manager/storage.py'], files)
     assert scope == ['tests/test_storage.py'], scope
+
+
+def test_non_testable_tasks_pass_without_tests():
+    """__init__/config/static-only tasks with verify tests are not coverage gaps."""
+    def factory(project_dir):
+        from restricted_executor import RestrictedExecutor
+        return RestrictedExecutor(project_dir, cpu_seconds=20, wall_seconds=40,
+                                  memory_mb=128, network='none')
+    outcomes = planning.run_verify(['tests'], [{'path': 'pkg/__init__.py', 'content': ''}],
+                                   factory, scope=['pkg/__init__.py'])
+    assert outcomes[0]['ok'] is True, outcomes
+    outcomes = planning.run_verify(['tests'], [{'path': 'pkg/core.py', 'content': 'X = 1\n'}],
+                                   factory, scope=['pkg/core.py'])
+    assert outcomes[0]['ok'] is False  # real code without tests stays a gap
+
+
+def test_repair_loop_fixes_failing_task(tmp_path):
+    def factory(project_dir):
+        from restricted_executor import RestrictedExecutor
+        return RestrictedExecutor(project_dir, cpu_seconds=20, wall_seconds=40,
+                                  memory_mb=128, network='none')
+
+    broken = {'files': [{'path': 'mod.py', 'content': 'def add(a, b):\n    return a - b\n'},
+                        {'path': 'test_mod.py',
+                         'content': 'import unittest, mod\n\nclass T(unittest.TestCase):\n'
+                                    '    def test_add(self):\n        self.assertEqual(mod.add(1, 2), 3)\n'}]}
+    fixed = {'files': [{'path': 'mod.py', 'content': 'def add(a, b):\n    return a + b\n'}]}
+    b = board(task('t1', files=['mod.py', 'test_mod.py'], verify=['tests']))
+    gw = tc.Fake({'architect': [b], 'developer': [broken, fixed]})
+    runner = planning.PlanExecutor(gw, tmp_path / 'w', executor_factory=factory)
+    state = runner.run('math module')
+    statuses = {t['id']: t['status'] for t in state['board']['tasks']}
+    assert statuses == {'t1': 'done'}, statuses
+    phases = [e['phase'] for e in state['events']]
+    assert 'repair' in phases and phases.count('verify-late') == 1
+    final = {f['path']: f['content'] for f in state['files']}
+    assert 'a + b' in final['mod.py']

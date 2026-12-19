@@ -162,8 +162,16 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                 modules = [p[:-3].replace('/', '.') for p in wanted
                            if p in by_path and Path(p).name.startswith('test_')]
                 if not modules:
-                    outcomes.append({'spec': spec, 'ok': False,
-                                     'detail': 'no test modules in task scope %s' % wanted})
+                    candidates = wanted if wanted else list(by_path)
+                    testable = [p for p in candidates
+                                if p.endswith('.py') and not Path(p).name.startswith('test_')
+                                and Path(p).name != '__init__.py']
+                    if not testable:
+                        outcomes.append({'spec': spec, 'ok': True,
+                                         'detail': 'no testable code in scope (assets/config only)'})
+                    else:
+                        outcomes.append({'spec': spec, 'ok': False,
+                                         'detail': 'no test modules exercise this task code %s' % testable})
                     continue
                 argv = [sys.executable, '-m', 'unittest'] + modules
             result = executor.run(argv)
@@ -264,6 +272,28 @@ class PlanExecutor:
             max_batch=2, batch_always=True)
         return files, model
 
+    def _repair_task_files(self, goal, board, task, accumulated, outcomes):
+        """One bounded repair attempt for a task whose tests failed — same
+        overlay discipline as the Studio improve_safe step. The model may
+        return ONLY the files it actually changed (subset of the task files)."""
+        failure = '; '.join('%s: %s' % (o['spec'], str(o.get('detail', ''))[:300])
+                            for o in outcomes if not o.get('ok'))
+        plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
+                     'current_task': task['id'], 'repair_of': task['id']}
+        note = (self.json_only + ' The tests for task %s fail. Failure output: %s. '
+                'Return ONLY the files you change so the tests pass (fix the implementation first; '
+                'adjust tests only if they assert wrong behavior); changed files must be from %s. '
+                'Shape: {"files":[{"path":"relative/path","content":"full text"}]}. '
+                'Every import uses the FULL package path. Never claim tests ran.'
+                % (task['id'], failure, sorted(task['files'])))
+        data, model = self._validated(
+            'developer', note,
+            json.dumps({'goal': goal, 'plan': plan_view}, ensure_ascii=False),
+            lambda raw: aw.validate_files(raw.get('files') if isinstance(raw, dict) else raw))
+        allowed = set(task['files'])
+        files = [f for f in data if f['path'] in allowed]
+        return files, model
+
     def run(self, goal, board=None, files=None, replan=True):
         events = []
         if board is None:
@@ -328,6 +358,16 @@ class PlanExecutor:
                 continue
             scope = _test_scope_for(task['files'], accumulated)
             outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
+            if not all(o['ok'] for o in outcomes):
+                fixed, model = self._repair_task_files(goal, board, task, accumulated, outcomes)
+                if fixed:
+                    overlay = {f['path']: f for f in fixed}
+                    accumulated = [overlay.get(f['path'], f) for f in accumulated] + \
+                                  [f for f in fixed if f['path'] not in {x['path'] for x in accumulated}]
+                    events.append({'phase': 'repair', 'task': task['id'], 'model': model,
+                                   'files': sorted(overlay)})
+                    scope = _test_scope_for(task['files'], accumulated)
+                    outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
             verify_log[task['id']] = [o for o in verify_log.get(task['id'], []) if o.get('ok') is not None] + outcomes
             if not all(o['ok'] for o in outcomes):
                 task['status'] = 'failed'
