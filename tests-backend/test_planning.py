@@ -244,3 +244,14 @@ def test_repair_loop_fixes_failing_task(tmp_path):
     assert 'repair' in phases and phases.count('verify-late') == 1
     final = {f['path']: f['content'] for f in state['files']}
     assert 'a + b' in final['mod.py']
+
+
+def test_scope_matches_from_package_import():
+    files = [
+        {'path': 'task_manager/storage.py', 'content': 'def load():\n    return []\n'},
+        {'path': 'tests/test_all.py',
+         'content': 'import unittest\nfrom task_manager import storage\n\n'
+                    'class T(unittest.TestCase):\n    def test_l(self):\n        self.assertEqual(storage.load(), [])\n'},
+    ]
+    scope = planning._test_scope_for(['task_manager/storage.py'], files)
+    assert scope == ['tests/test_all.py'], scope

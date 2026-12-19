@@ -32,6 +32,7 @@ class PlanningError(aw.WorkflowError):
 
 
 MAX_TASKS = 50
+MAX_REPAIRS_PER_TASK = 2
 STATUSES = ('pending', 'done', 'failed')
 PATH_RE = re.compile(r'^[A-Za-z0-9_./-]{1,160}$')
 
@@ -213,7 +214,8 @@ def _test_scope_for(task_files, all_files):
             if isinstance(node, _ast.Import):
                 names = [a.name for a in node.names]
             elif isinstance(node, _ast.ImportFrom) and node.module:
-                names = [node.module]
+                names = [node.module] + ['%s.%s' % (node.module, a.name) for a in (node.names or [])]
+                names += [a.name for a in (node.names or [])]
             if _imports_match(names):
                 extra.append(path)
                 break
@@ -359,15 +361,19 @@ class PlanExecutor:
             scope = _test_scope_for(task['files'], accumulated)
             outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
             if not all(o['ok'] for o in outcomes):
-                fixed, model = self._repair_task_files(goal, board, task, accumulated, outcomes)
-                if fixed:
+                for attempt in range(MAX_REPAIRS_PER_TASK):
+                    fixed, model = self._repair_task_files(goal, board, task, accumulated, outcomes)
+                    if not fixed:
+                        break
                     overlay = {f['path']: f for f in fixed}
                     accumulated = [overlay.get(f['path'], f) for f in accumulated] + \
                                   [f for f in fixed if f['path'] not in {x['path'] for x in accumulated}]
                     events.append({'phase': 'repair', 'task': task['id'], 'model': model,
-                                   'files': sorted(overlay)})
+                                   'attempt': attempt + 1, 'files': sorted(overlay)})
                     scope = _test_scope_for(task['files'], accumulated)
                     outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
+                    if all(o['ok'] for o in outcomes):
+                        break
             verify_log[task['id']] = [o for o in verify_log.get(task['id'], []) if o.get('ok') is not None] + outcomes
             if not all(o['ok'] for o in outcomes):
                 task['status'] = 'failed'

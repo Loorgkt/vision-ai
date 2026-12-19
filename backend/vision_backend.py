@@ -176,6 +176,19 @@ def validate_build_run(payload):
     return payload
 
 
+def validate_web_control_run(payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected an object')
+    allowed = {'actions', 'allow_browser_control'}
+    if set(payload) != allowed:
+        raise ValueError('Unexpected web_control_run fields')
+    if payload['allow_browser_control'] is not True:
+        raise ValueError('web_control_run needs allow_browser_control consent')
+    if not isinstance(payload['actions'], list) or not 1 <= len(payload['actions']) <= 25:
+        raise ValueError('actions must be a list of 1..25 items')
+    return payload
+
+
 def validate_quality_run(payload):
     # Quality Engine (module 1): deterministic analysis — no model calls.
     # Static categories are safe; the performance probe executes the project's
@@ -352,6 +365,8 @@ class Store:
             validate_plan_run(payload)
         elif kind == 'build_run':
             validate_build_run(payload)
+        elif kind == 'web_control_run':
+            validate_web_control_run(payload)
         elif kind == 'image_job':
             validate_image_job(payload)
         elif kind == 'video_job':
@@ -480,6 +495,10 @@ class Worker:
                     runner = planning.PlanExecutor(factory(), work_root, executor_factory=executor_factory)
                     result = runner.run(payload['goal'], board=payload.get('board'),
                                         files=payload.get('files'))
+                elif kind == 'web_control_run':
+                    webc = _load_sibling('vision_web_control', 'web_control.py')
+                    result = webc.run_session(payload['actions'],
+                                             allow_browser_control=payload['allow_browser_control'])
                 elif kind == 'build_run':
                     builders = _load_sibling('vision_builders', 'builders.py')
                     result = builders.build_bundle(payload['kind'], payload['files'],
@@ -929,7 +948,7 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run', 'build_run'):
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run', 'build_run', 'web_control_run'):
                     return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run, quality_run, understand_run and plan_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
