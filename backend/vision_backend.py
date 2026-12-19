@@ -198,7 +198,7 @@ def validate_autonomous_run(payload):
     if not set(payload) <= allowed or 'goal' not in payload:
         raise ValueError('Unexpected autonomous_run fields')
     if payload.get('files') is not None:
-        _validate_files({'files': payload['files']})
+        validate_project({'files': payload['files']})
     if payload.get('project_id') is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', str(payload['project_id'])):
         raise ValueError('project_id must be 1..64 chars of [A-Za-z0-9._-]')
     if payload.get('parallel') is not None and (not isinstance(payload['parallel'], int) or not 1 <= payload['parallel'] <= 3):
