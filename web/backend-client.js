@@ -24,6 +24,7 @@ window.VisionBackendClient = Object.freeze({
    get:(id,signal)=>request('GET','/jobs/'+validID(id),undefined,{signal}),
    submitValidation:(files,idempotency,signal)=>request('POST','/jobs',{kind:'validate_project',payload:{files}},{idempotency,signal}),
    submitAgent:(goal,idempotency,signal)=>{if(typeof goal!=='string'||goal.trim().length<1||goal.length>5000)throw new Error('Некорректная цель задачи.');return request('POST','/jobs',{kind:'agent_run',payload:{goal:goal.trim(),allow_external_model:true}},{idempotency,signal});},
+   submitQuality:(files,allowTrusted,idempotency,signal)=>{if(!Array.isArray(files)||files.length<1)throw new Error('Нужны файлы проекта.');return request('POST','/jobs',{kind:'quality_run',payload:{files,allow_trusted_execution:!!allowTrusted}},{idempotency,signal});},
    submitStudio:(kind,goal,idempotency,signal)=>{const kinds=['app','program','site','game','telegram_bot','roblox','video','godot','unity','unreal','ai_app','rag','agent_system'];if(!kinds.includes(kind))throw new Error('Неизвестный тип креатора.');if(typeof goal!=='string'||goal.trim().length<1||goal.length>4000)throw new Error('Некорректная цель задачи.');return request('POST','/jobs',{kind:'studio_run',payload:{kind,goal:goal.trim(),allow_external_model:true,allow_trusted_execution:true}},{idempotency,signal});},
    cancel:(id,signal)=>request('POST','/jobs/'+validID(id)+'/cancel',undefined,{signal}),
    remove:(id,signal)=>request('DELETE','/jobs/'+validID(id),undefined,{signal}),

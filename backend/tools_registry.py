@@ -168,6 +168,138 @@ def docs_search(payload):
     return {'ok': True, 'errors': [], 'hits': hits[:10]}
 
 
+# ---------------- quality engine checkers (module 1) ----------------
+
+def complexity_check(payload):
+    """Quality Engine: per-function size, nesting and branch complexity via AST.
+
+    Pure static analysis — never executes the code it inspects."""
+    text = payload.get('text', '')
+    findings = []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        return {'ok': False, 'errors': ['syntax error line %d: %s' % (error.lineno or 0, error.msg)],
+                'findings': []}
+
+    def span(node):
+        return (getattr(node, 'end_lineno', node.lineno) or node.lineno) - node.lineno + 1
+
+    def nesting(node, depth=0):
+        deepest = depth
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.If, ast.For, ast.While, ast.With, ast.Try)):
+                deepest = max(deepest, nesting(child, depth + 1))
+            else:
+                deepest = max(deepest, nesting(child, depth))
+        return deepest
+
+    def branches(node):
+        count = 0
+        for child in ast.walk(node):
+            if isinstance(child, (ast.If, ast.For, ast.While, ast.ExceptHandler, ast.Assert)):
+                count += 1
+            elif isinstance(child, ast.BoolOp):
+                count += max(0, len(child.values) - 1)
+            elif isinstance(child, (ast.IfExp,)):
+                count += 1
+        return count
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            length = span(node)
+            complexity = 1 + branches(node)
+            depth = nesting(node)
+            problems = []
+            if length > 100:
+                problems.append('long-function')
+            elif length > 50:
+                problems.append('sizeable-function')
+            if complexity > 20:
+                problems.append('high-complexity')
+            elif complexity > 10:
+                problems.append('elevated-complexity')
+            if depth > 4:
+                problems.append('deep-nesting')
+            findings.append({'function': node.name, 'line': node.lineno, 'lines': length,
+                             'complexity': complexity, 'max_nesting': depth, 'problems': problems})
+    module_lines = text.count('\n') + 1
+    module_problems = ['long-module'] if module_lines > 400 else []
+    return {'ok': True, 'errors': [], 'findings': findings,
+            'module_lines': module_lines, 'module_problems': module_problems}
+
+
+_SECRET_NAME = re.compile(r'(KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL)', re.I)
+_SECRET_VALUE = re.compile(r'^["\'][A-Za-z0-9_\-]{16,}["\']$')
+_SQL = re.compile(r'\b(SELECT|INSERT|UPDATE|DELETE|DROP)\b', re.I)
+
+
+def security_scan(payload):
+    """Quality Engine: dangerous-pattern detection with file/line precision.
+
+    Pure static analysis — never executes the code it inspects."""
+    text = payload.get('text', '')
+    findings = []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        return {'ok': False, 'errors': ['syntax error line %d: %s' % (error.lineno or 0, error.msg)],
+                'findings': []}
+    lines = text.splitlines()
+
+    def add(kind, severity, line, detail):
+        findings.append({'kind': kind, 'severity': severity, 'line': line, 'detail': detail[:160]})
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = ''
+            func = node.func
+            if isinstance(func, ast.Name):
+                name = func.id
+            elif isinstance(func, ast.Attribute):
+                name = func.attr
+            if name in ('eval', 'exec', 'compile', '__import__'):
+                add('code-execution', 'high', node.lineno, '%s() call' % name)
+            elif name == 'system':
+                add('shell-execution', 'high', node.lineno, 'os/system()-style call')
+            elif name in ('Popen', 'run', 'call', 'check_output', 'check_call'):
+                for kw in node.keywords:
+                    if kw.arg == 'shell' and isinstance(kw.value, ast.Constant) and kw.value.value is True:
+                        add('shell-execution', 'high', node.lineno, 'subprocess with shell=True')
+            elif name in ('load', 'loads') and isinstance(func, ast.Attribute) and \
+                    isinstance(func.value, ast.Name) and func.value.id == 'pickle':
+                add('unsafe-deserialization', 'high', node.lineno, 'pickle.%s — arbitrary code on crafted input' % name)
+            elif name == 'load' and isinstance(func, ast.Attribute) and \
+                    isinstance(func.value, ast.Name) and func.value.id == 'yaml':
+                safe = any(kw.arg == 'Loader' and 'Safe' in ast.dump(kw.value) for kw in node.keywords)
+                if not safe:
+                    add('unsafe-deserialization', 'medium', node.lineno, 'yaml.load without SafeLoader')
+            elif name in ('md5', 'sha1'):
+                add('weak-crypto', 'low', node.lineno, 'hashlib.%s is weak' % name)
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and _SECRET_NAME.search(target.id):
+                    value = node.value
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str) and \
+                            _SECRET_VALUE.match(repr(value.value).replace('\\', '')) and len(value.value) >= 16:
+                        add('hardcoded-secret', 'high', node.lineno,
+                            'long literal assigned to %r' % target.id)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add,)):
+            joined = ast.dump(node)
+            if _SQL.search(joined):
+                add('sql-concatenation', 'medium', node.lineno, 'SQL built by string concatenation')
+        if isinstance(node, ast.JoinedStr):
+            template = ''.join(v.value for v in node.values if isinstance(v, ast.Constant))
+            if _SQL.search(template):
+                add('sql-concatenation', 'medium', node.lineno, 'SQL built by f-string')
+
+    for index, line in enumerate(lines, 1):
+        if re.search(r'(api[_-]?key|secret|token|password)\s*=\s*["\'][A-Za-z0-9_\-]{16,}["\']', line, re.I):
+            if not any(f['line'] == index for f in findings):
+                add('hardcoded-secret', 'high', index, 'literal credential in assignment')
+    return {'ok': True, 'errors': [], 'findings': findings}
+
+
 # ---------------- registry ----------------
 
 class ToolRegistry:
@@ -179,6 +311,8 @@ class ToolRegistry:
             'py_lint': {'description': 'Python lint via AST (unused imports, bare except, style)', 'handler': py_lint},
             'py_format': {'description': 'Canonical python formatting (AST round-trip)', 'handler': py_format},
             'docs_search': {'description': 'Search the offline documentation bundle', 'handler': docs_search},
+            'complexity_check': {'description': 'Quality Engine: per-function size, nesting and branch complexity (AST)', 'handler': complexity_check},
+            'security_scan': {'description': 'Quality Engine: dangerous-pattern detection with line precision (AST)', 'handler': security_scan},
         }
         self._state = {name: {'enabled': True, 'calls': 0, 'errors': 0} for name in self._tools}
         self._journal = []

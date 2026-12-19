@@ -124,6 +124,22 @@ def validate_improve_run(payload):
     return True
 
 
+def validate_quality_run(payload):
+    # Quality Engine (module 1): deterministic analysis — no model calls.
+    # Static categories are safe; the performance probe executes the project's
+    # own service in the limited trusted executor and needs explicit consent.
+    if not isinstance(payload, dict) or not {'files', 'allow_trusted_execution'} <= set(payload):
+        raise ValueError('Expected an object with files, allow_trusted_execution')
+    if not set(payload) <= {'files', 'allow_trusted_execution'}:
+        raise ValueError('Unexpected quality_run fields')
+    validate_project({'files': payload['files']})
+    if not isinstance(payload['files'], list) or not 1 <= len(payload['files']) <= 200:
+        raise ValueError('Expected 1..200 files')
+    if not isinstance(payload['allow_trusted_execution'], bool):
+        raise ValueError('allow_trusted_execution must be a literal true or false')
+    return True
+
+
 def validate_image_job(payload):
     # R3: local procedural graphics (Pillow/SVG) and image transforms. Renders
     # are deterministic local drawing — no external model, no code execution.
@@ -276,6 +292,8 @@ class Store:
             validate_studio_run(payload)
         elif kind == 'improve_run':
             validate_improve_run(payload)
+        elif kind == 'quality_run':
+            validate_quality_run(payload)
         elif kind == 'image_job':
             validate_image_job(payload)
         elif kind == 'video_job':
@@ -387,6 +405,17 @@ class Worker:
                     result = self.run_studio(jobid, payload)
                 elif kind == 'improve_run':
                     result = self.run_improve(jobid, payload)
+                elif kind == 'quality_run':
+                    quality = _load_sibling('vision_quality', 'quality.py')
+                    executor_factory = None
+                    if payload['allow_trusted_execution']:
+                        def executor_factory(project_dir):
+                            from restricted_executor import RestrictedExecutor
+                            return RestrictedExecutor(project_dir, cpu_seconds=30, wall_seconds=60,
+                                                      memory_mb=192, network='host')
+                    result = quality.run_quality(payload['files'],
+                                                 executor_factory=executor_factory,
+                                                 allow_trusted_execution=payload['allow_trusted_execution'])
                 elif kind in ('image_job', 'video_job'):
                     media = load_media_module()
                     result = media.image_job(payload) if kind == 'image_job' else media.video_job(payload)
