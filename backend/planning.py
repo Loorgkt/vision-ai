@@ -178,10 +178,19 @@ def _test_scope_for(task_files, all_files):
     """Tests that belong to a task: its own test files plus accumulated tests
     that import the task's modules (cross-file test layout is common)."""
     own = [p for p in task_files if Path(p).name.startswith('test_')]
-    module_roots = {Path(p).stem for p in task_files if p.endswith('.py') and not Path(p).name.startswith('test_')}
-    if not module_roots:
+    module_refs = {p[:-3].replace('/', '.'): Path(p).stem for p in task_files
+                   if p.endswith('.py') and not Path(p).name.startswith('test_')}
+    if not module_refs:
         return own
     import ast as _ast
+
+    def _imports_match(names):
+        for name in names:
+            for ref, stem in module_refs.items():
+                if name == ref or name == stem or name.endswith('.' + stem) or name.endswith('.' + ref):
+                    return True
+        return False
+
     extra = []
     for f in all_files:
         path = f['path']
@@ -194,10 +203,10 @@ def _test_scope_for(task_files, all_files):
         for node in _ast.walk(tree):
             names = []
             if isinstance(node, _ast.Import):
-                names = [a.name.split('.')[0] for a in node.names]
+                names = [a.name for a in node.names]
             elif isinstance(node, _ast.ImportFrom) and node.module:
-                names = [node.module.split('.')[0]]
-            if any(n in module_roots for n in names):
+                names = [node.module]
+            if _imports_match(names):
                 extra.append(path)
                 break
     return own + extra
@@ -242,9 +251,11 @@ class PlanExecutor:
         small_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY '
                         'the files requested in "generate_only", consistent with "files_done". '
                         'Hermetic tests (tempfile, port 0). No secrets; never claim tests ran. '
+                        'Every import uses the FULL package path (from task_manager.storage import x). '
                         'Plain JSON escaping; keep each file under 250 lines.')
         batch_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY '
                         'the files in "generate_only" — exactly those paths, complete contents. '
+                        'Every import uses the FULL package path (from task_manager.storage import x). '
                         'Plain JSON escaping; keep each file under 250 lines.')
         files, model = aw.fill_files(
             lambda role, system, user, validate: self._validated(role, system, user, validate),
@@ -260,6 +271,9 @@ class PlanExecutor:
             events.append({'phase': 'plan', 'model': model, 'tasks': len(board['tasks'])})
         else:
             board = normalize_board(board)
+            for t in board['tasks']:  # a fresh session retries failed work
+                if t['status'] == 'failed':
+                    t['status'] = 'pending'
         accumulated = [dict(f) for f in files or []]
         have = {f['path'] for f in accumulated}
         verify_log = {}

@@ -194,3 +194,16 @@ def test_deferred_tests_cross_file_layout(tmp_path):
     assert state['all_done'] and state['final_tests'] and state['final_tests'][0]['ok']
     phases = [e['phase'] for e in state['events']]
     assert phases.count('verify-late') == 2
+
+
+def test_scope_matching_handles_package_imports():
+    files = [
+        {'path': 'task_manager/storage.py', 'content': 'def load():\n    return []\n'},
+        {'path': 'tests/test_storage.py',
+         'content': 'import unittest\nfrom task_manager.storage import load\n\n'
+                    'class T(unittest.TestCase):\n    def test_l(self):\n        self.assertEqual(load(), [])\n'},
+        {'path': 'tests/test_unrelated.py',
+         'content': 'import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        pass\n'},
+    ]
+    scope = planning._test_scope_for(['task_manager/storage.py'], files)
+    assert scope == ['tests/test_storage.py'], scope
