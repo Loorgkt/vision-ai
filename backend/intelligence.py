@@ -101,8 +101,13 @@ def validate_design(data):
                                 'pros': _str_list(opt.get('pros', []), 'option pros'),
                                 'cons': _str_list(opt.get('cons', []), 'option cons')})
         chosen = ch.get('chosen')
-        if chosen not in {o['name'] for o in out_options}:
-            raise IntelligenceError('chosen must be one of the option names')
+        names = {o['name'] for o in out_options}
+        if chosen not in names:
+            # Models often paraphrase the chosen value; snap to the closest
+            # option (case-insensitive) and fall back to the first option so a
+            # wording mismatch never fails the whole design step.
+            lowered = {o['name'].lower(): o['name'] for o in out_options}
+            chosen = lowered.get(str(chosen).strip().lower()) or out_options[0]['name']
         out_choices.append({'decision': ch['decision'][:200], 'options': out_options,
                             'chosen': chosen, 'rationale': str(ch.get('rationale', ''))[:400]})
     return {

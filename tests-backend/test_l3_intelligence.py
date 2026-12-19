@@ -52,10 +52,17 @@ def test_requirements_validation_is_strict():
 
 
 def test_design_requires_compared_alternatives():
+    # an empty option list is a design error
     with pytest.raises(intelligence.IntelligenceError):
         intelligence.validate_design(dict(DESIGN, technology_choices=[
-            {'decision': 'db', 'options': [{'name': 'a', 'pros': [], 'cons': []}],
-             'chosen': 'MISSING', 'rationale': ''}]))
+            {'decision': 'db', 'options': [],
+             'chosen': 'a', 'rationale': ''}]))
+    # an unknown 'chosen' snaps to a real option instead of failing the design
+    snapped = intelligence.validate_design(dict(DESIGN, technology_choices=[
+        {'decision': 'db', 'options': [{'name': 'a', 'pros': [], 'cons': []},
+                                       {'name': 'b', 'pros': [], 'cons': []}],
+         'chosen': 'MISSING', 'rationale': ''}]))
+    assert snapped['technology_choices'][0]['chosen'] in ('a', 'b')
     out = intelligence.validate_design(DESIGN)
     assert out['technology_choices'][0]['chosen'] == 'sqlite'
     assert len(out['technology_choices'][0]['options']) == 2

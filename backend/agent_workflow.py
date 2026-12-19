@@ -71,7 +71,9 @@ class FreeModelGateway:
 
     def complete(self, role, system, user):
         if not self.verified: self.verify_free_prices()
-        if role not in ('architect','developer','debugger','reviewer'): raise WorkflowError('Unknown role')
+        if role not in ('architect','developer','debugger','reviewer',
+                         'game_designer','engine_auditor','game_debugger','game_reviewer'):
+            raise WorkflowError('Unknown role')
         if len(system)+len(user)>200_000: raise WorkflowError('Model context exceeds configured limit')
         last='unavailable'
         for model in model_router.HEALTH.order(role, self.models) or list(self.models):
