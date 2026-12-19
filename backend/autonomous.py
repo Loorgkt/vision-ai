@@ -1,22 +1,29 @@
-"""Autonomous Engineer — the unified autonomous development cycle.
+"""Autonomous Engineer LEVEL 3 — the unified development cycle.
 
-This module is a thin ORCHESTRATOR. It does not re-implement any engine; it
-composes the existing ones into one cycle and merges their records into a
-single action journal:
+Still a thin ORCHESTRATOR over the existing engines, now powered by the L3
+blocks. The cycle:
 
-  Planning Engine   -> planning.PlanExecutor (plan, generate, verify, repair)
-  Knowledge Engine  -> knowledge.knowledge_context (docs passed to planner AND
-                       the developer inside the planning engine)
-  Quality Engine    -> quality.run_quality (final general checks)
-  Build & Deploy    -> builders.build_bundle (packaging, honest refusals)
-  Computer Control  -> web_control.run_session (optional safe web check of a
-                       PUBLIC url, only with explicit browser consent)
+  understand      project_map.build_map (existing code, read-only)
+  requirements    intelligence.analyze_requirements
+  architecture    intelligence.design_architecture (compared alternatives)
+  self-check      intelligence.self_check_design (+ one bounded refinement)
+  decisions       intelligence.DecisionLog (persisted to project memory)
+  components      coordinator.split_components + conflict detection
+  execution       planning.PlanExecutor (parallel over independent batches)
+  diagnostics     diagnostics.fix_and_verify second wave for failed tasks
+  integrity       coordinator.verify_interfaces + integrity_report
+  quality         quality.run_quality
+  engine checks   game_dev.engine_checks for game projects (real runs where
+                  the engine binary exists; honest refusal otherwise)
+  build           builders.build_bundle (auto kind, honest refusals)
+  webcheck        web_control (optional, public URLs, explicit consent)
+  memory          project_memory (decisions, runs, versions, checkpoint)
 
-Every step of every agent lands in `journal` — the shared action log of all
-agents and tools for this run.
+Every step lands in the shared `journal`.
 """
 from __future__ import annotations
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -27,13 +34,19 @@ for _p in (str(_HERE), str(_HERE.parent / 'sandbox')):
         sys.path.insert(0, _p)
 
 import builders  # noqa: E402
+import coordinator  # noqa: E402
+import diagnostics  # noqa: E402
+import game_dev  # noqa: E402
+import intelligence  # noqa: E402
 import knowledge as kn  # noqa: E402
 import planning  # noqa: E402
 import project_map  # noqa: E402
+import project_memory  # noqa: E402
 import quality  # noqa: E402
 import web_control  # noqa: E402
 
 BUILD_KINDS = ('auto',) + builders.KINDS
+GAME_KINDS = ('godot_pc', 'unity_build', 'roblox_build')
 
 
 class AutonomousError(Exception):
@@ -57,7 +70,6 @@ class Journal:
 
 
 def _auto_build_kind(files):
-    """Pick a packaging kind from the real stack of the produced files."""
     try:
         project = project_map.build_map(files)
         stack = ' '.join(project.get('stack') or []).lower()
@@ -75,10 +87,20 @@ def _auto_build_kind(files):
     return 'docker_context'
 
 
+def _engine_for(kind, files):
+    paths = {f['path'] for f in files}
+    if kind == 'godot_pc' or 'project.godot' in paths:
+        return 'godot4'
+    if kind == 'unity_build' or any(p.endswith('.unity') for p in paths):
+        return 'unity'
+    if kind == 'roblox_build' or 'default.project.json' in paths:
+        return None  # Rojo projects: structural checks only (no engine binary)
+    return None
+
+
 def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                    browser_factory=None):
-    """One full autonomous development cycle. Returns the unified result with
-    the shared journal. Raises AutonomousError only on bad configuration."""
+    """One full LEVEL-3 autonomous development cycle."""
     if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 2000:
         raise AutonomousError('goal must be 3..2000 characters')
     if not isinstance(options, dict):
@@ -91,23 +113,141 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     build_kind = options.get('build_kind', 'auto')
     if build_kind not in BUILD_KINDS:
         raise AutonomousError('unknown build_kind %r' % (build_kind,))
+    project_id = options.get('project_id')
+    if project_id is not None and (not isinstance(project_id, str) or not 1 <= len(project_id) <= 64):
+        raise AutonomousError('invalid project_id')
+    workers = options.get('parallel', 1)
+    if not isinstance(workers, int) or not 1 <= workers <= coordinator.MAX_WORKERS:
+        raise AutonomousError('parallel must be 1..%d' % coordinator.MAX_WORKERS)
 
     journal = Journal()
-    journal.add('start', 'goal accepted', goal=goal[:120])
-    hits = kn.search(goal, k=3)
-    journal.add('knowledge', 'reference docs selected for planner and developer',
-                hits=[{'package': h['package'], 'title': h['title']} for h in hits])
+    work_root = Path(work_root)
+    memory = project_memory.ProjectMemory(options.get('memory_root') or work_root / 'memory')
+    log = intelligence.DecisionLog()
+    journal.add('start', 'goal accepted', goal=goal[:120], project_id=project_id)
 
-    # 1) Planning Engine: plan -> generate -> verify -> repair (its own loop)
-    planner = planning.PlanExecutor(gateway, work_root, executor_factory=executor_factory)
-    state = planner.run(goal, replan=True)
+    # ---- 0) understand existing code (if any) ----
+    existing = options.get('files')
+    existing_map = None
+    if existing:
+        try:
+            existing_map = project_map.build_map(existing)
+            journal.add('understand', 'existing project analyzed',
+                        files=existing_map.get('files'), stack=existing_map.get('stack'))
+        except Exception as error:
+            journal.add('understand', 'analysis failed: %s' % str(error)[:120], ok=False)
+
+    resume = memory.resume_context(project_id) if project_id else ''
+    if resume:
+        journal.add('memory', 'resume context loaded')
+
+    # ---- 1) requirements ----
+    requirements = intelligence.analyze_requirements(goal, gateway)
+    journal.add('requirements', 'requirements analyzed',
+                functional=len(requirements['functional']),
+                risks=len(requirements['risks']), model=requirements.get('model'))
+
+    # ---- 2) architecture with compared alternatives ----
+    design = intelligence.design_architecture(goal, requirements, gateway,
+                                              existing=existing_map)
+    journal.add('architecture', 'design produced',
+                components=[c['name'] for c in design['components']],
+                choices=[c['chosen'] for c in design['technology_choices']],
+                model=design.get('model'))
+
+    # ---- 3) self-check + one bounded refinement ----
+    review = intelligence.self_check_design(goal, requirements, design, gateway)
+    journal.add('design-review', 'review verdict: %s' % review['verdict'],
+                issues=review['issues'][:5], model=review.get('model'))
+    if review['verdict'] == 'revise' and review['issues']:
+        design = intelligence.refine_design(goal, requirements, design, review, gateway)
+        journal.add('architecture', 'design refined after review',
+                    components=[c['name'] for c in design['components']],
+                    model=design.get('model'))
+
+    log.from_design(design)
+    if project_id:
+        memory.record_decisions(project_id, log.entries())
+
+    # ---- 4) component split + conflict pre-check ----
+    components = coordinator.split_components(
+        [{'id': 'plan', 'files': [f for c in design['components'] for f in c['files']]}], design)
+    journal.add('coordinator', 'components mapped', components=components)
+
+    # ---- 5) knowledge for everyone ----
+    hits = kn.search('%s %s' % (goal, ' '.join(c['name'] for c in design['components'])), k=3)
+    journal.add('knowledge', 'reference docs selected',
+                hits=[{'package': h['package'], 'title': h['title']} for h in hits])
+    goal_context = goal + '\n\nArchitecture plan:\n' + json.dumps(
+        {'components': design['components'], 'data_model': design['data_model']},
+        ensure_ascii=False)[:2500]
+    if resume:
+        goal_context += '\n\n' + resume
+
+    # ---- 6) execution via the Planning Engine ----
+    planner = planning.PlanExecutor(gateway, work_root / 'plan', executor_factory=executor_factory)
+    state = planner.run(goal_context, replan=True)
     for event in state.get('events', []):
         journal.add('plan-engine', '%s %s' % (event.get('phase'), event.get('task') or ''),
                     **{k: v for k, v in event.items() if k not in ('phase', 'task')})
     journal.add('plan-engine', 'execution finished',
                 status_counts=state.get('status_counts'), all_done=state.get('all_done'))
 
-    # 2) Quality Engine: final general checks over the produced files
+    # ---- 7) diagnostics second wave for failed tasks ----
+    diagnostics_report = []
+    board = state['board']
+    failed = [t for t in board['tasks'] if t['status'] == 'failed']
+    if failed and executor_factory is not None:
+        journal.add('diagnostics', 'root-cause wave for %d failed tasks' % len(failed))
+        for task in failed[:4]:
+            evidence = diagnostics.root_cause_analysis(
+                '; '.join(str(o.get('detail', ''))[:200]
+                          for o in state['verify'].get(task['id'], [])),
+                state['files'], gateway=gateway)
+            journal.add('diagnostics', 'root cause %s' % task['id'],
+                        kind=evidence['classified']['kind'],
+                        hypotheses=[h['hypothesis'][:80] for h in evidence['hypotheses'][:2]])
+
+            def repair_fn(attempt, files, outcomes, evidence=evidence, task=task):
+                note = ('Task %s fails. Root cause analysis: %s. Failure: %s. '
+                        'Return ONLY changed files from %s. '
+                        'Shape: {"files":[{"path":"relative/path","content":"full text"}]}.'
+                        % (task['id'], [h['hypothesis'] for h in evidence['hypotheses'][:2]],
+                           [str(o.get('detail', ''))[:200] for o in outcomes], sorted(task['files'])))
+                try:
+                    data, _model = planner._validated(
+                        'debugger', note,
+                        json.dumps({'goal': goal, 'files': [f['path'] for f in files][:40]}),
+                        lambda raw: aw_validate_files(raw))
+                except Exception:
+                    return []
+                allowed = set(task['files']) | {f['path'] for f in files}
+                return [f for f in data if f['path'] in allowed]
+
+            def run_verify(files, scope=None, task=task):
+                return planning.run_verify(['tests'], files, executor_factory,
+                                           scope=list(task['files']))
+
+            result = diagnostics.fix_and_verify(task['id'], state['files'], task.get('verify', []),
+                                                run_verify, repair_fn)
+            state['files'] = result['files']
+            diagnostics_report.append({'task': task['id'], 'ok': result['ok'],
+                                       'attempts': result['attempts'],
+                                       'regressions': result['regressions'],
+                                       'history': result['history'][-2:]})
+            if result['ok']:
+                task['status'] = 'done'
+            journal.add('diagnostics', 'fix wave %s -> %s' % (task['id'], 'done' if result['ok'] else 'failed'),
+                        attempts=result['attempts'], regressions=result['regressions'])
+
+    # ---- 8) integrity: interfaces + coordinator verdict ----
+    interfaces = coordinator.verify_interfaces(state['files'], design)
+    conflicts = coordinator.detect_conflicts(board.get('tasks', []))
+    integrity = coordinator.integrity_report(board, state['files'], design)
+    journal.add('coordinator', 'integrity report', ok=integrity['ok'],
+                issues=integrity['issues'][:6], conflicts=conflicts[:4])
+
+    # ---- 9) quality ----
     quality_result = None
     try:
         quality_result = quality.run_quality(
@@ -119,8 +259,22 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     except Exception as error:
         journal.add('quality', 'general checks failed to run: %s' % str(error)[:120], ok=False)
 
-    # 3) Build & Deploy: package the result (honest refusals passed through)
+    # ---- 10) game/engine checks when applicable ----
     kind = build_kind if build_kind != 'auto' else _auto_build_kind(state['files'])
+    engine = _engine_for(kind, state['files'])
+    engine_result = None
+    if engine:
+        engine_result = game_dev.engine_checks(engine, state['files'],
+                                               executor_factory=executor_factory)
+        journal.add('engine', 'engine checks (%s)' % engine, ran=engine_result['ran'],
+                    ok=engine_result['ok'], refusal=engine_result.get('refusal'))
+    elif kind == 'godot_pc':
+        engine_result = game_dev.engine_checks('godot4', state['files'],
+                                               executor_factory=executor_factory)
+        journal.add('engine', 'engine checks (godot4)', ran=engine_result['ran'],
+                    ok=engine_result['ok'], refusal=engine_result.get('refusal'))
+
+    # ---- 11) build ----
     build_result = None
     try:
         build_result = builders.build_bundle(kind, state['files'], name='autonomous')
@@ -130,7 +284,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     except builders.BuildError as error:
         journal.add('build', 'packaging refused: %s' % str(error)[:150], ok=False)
 
-    # 4) Computer Control: optional, only for a PUBLIC url with consent
+    # ---- 12) optional web check ----
     webcheck = None
     if webcheck_url:
         try:
@@ -146,10 +300,40 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             journal.add('webcheck', 'refused: %s' % str(error)[:150], ok=False)
             webcheck = {'ok': False, 'error': str(error)}
 
-    ok = bool(state.get('all_done')) and (build_result or {}).get('ok') is not False
+    # ---- 13) long-term memory ----
+    if project_id:
+        try:
+            memory.record_run(project_id, {
+                'goal': goal, 'ok': None, 'status_counts': state.get('status_counts'),
+                'build_kind': kind,
+                'journal_head': [e['phase'] for e in journal.entries[:12]],
+                'file_hashes': {f['path']: len(f['content']) for f in state['files'][:200]}})
+            memory.record_version(project_id, state['files'], note='autonomous cycle')
+            memory.checkpoint(project_id, 'auto-%d' % int(time.time()), state['files'],
+                              board=board, note='post-cycle checkpoint')
+            journal.add('memory', 'run, version and checkpoint saved', project_id=project_id)
+        except Exception as error:
+            journal.add('memory', 'save failed: %s' % str(error)[:120], ok=False)
+
+    counts = state.get('status_counts') or {}
+    ok = bool(state.get('all_done')) and (build_result or {}).get('ok') is not False \
+        and (engine_result is None or engine_result.get('ran') is not False or
+             engine_result.get('ok') is True or (build_result or {}).get('ok'))
     journal.add('finish', 'cycle complete', ok=ok)
-    return {'ok': ok, 'board': state['board'], 'files': state['files'],
-            'verify': state['verify'], 'status_counts': state['status_counts'],
-            'blocked': state.get('blocked'), 'final_tests': state.get('final_tests'),
-            'quality': quality_result, 'build': build_result, 'webcheck': webcheck,
-            'build_kind': kind, 'journal': journal.entries}
+    return {
+        'ok': ok, 'board': state['board'], 'files': state['files'],
+        'verify': state['verify'], 'status_counts': counts,
+        'blocked': state.get('blocked'), 'final_tests': state.get('final_tests'),
+        'requirements': requirements, 'design': design, 'review': review,
+        'decision_log': log.entries(), 'components': components, 'conflicts': conflicts,
+        'interfaces': interfaces, 'integrity': integrity,
+        'diagnostics': diagnostics_report,
+        'quality': quality_result, 'engine_checks': engine_result,
+        'build': build_result, 'webcheck': webcheck,
+        'build_kind': kind, 'journal': journal.entries}
+
+
+def aw_validate_files(raw):
+    """Local wrapper reusing agent_workflow's file validator (no duplication)."""
+    import agent_workflow as aw
+    return aw.validate_files(raw.get('files') if isinstance(raw, dict) else raw)

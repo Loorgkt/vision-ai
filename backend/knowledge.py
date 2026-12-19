@@ -22,7 +22,11 @@ _CACHE = None
 
 
 def _tokenize(text):
-    return [t for t in re.findall(r'[a-zA-Zа-яА-ЯёЁ0-9_.-]+', text.lower()) if len(t) > 1]
+    compounds = [t for t in re.findall(r'[a-zA-Zа-яА-ЯёЁ0-9_.-]+', text.lower()) if len(t) > 1]
+    subtokens = []
+    for t in compounds:
+        subtokens.extend(s for s in re.split(r'[._-]', t) if len(s) > 1)
+    return compounds + subtokens
 
 
 def _sections():
@@ -69,7 +73,7 @@ def search(query, k=MAX_HITS):
             scored.append((score, package, title, body))
     scored.sort(key=lambda x: (-x[0], x[1], x[2]))
     out = []
-    for score, package, title, body in scored[:k]:
+    for score, package, title, body in scored[:min(k, MAX_HITS)]:
         out.append({'package': package, 'title': title, 'score': score,
                     'snippet': body[:SNIPPET]})
     return out

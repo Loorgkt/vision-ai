@@ -78,9 +78,24 @@ class HealthRegistry:
             s = self._state[m]
             tier = 0 if CATALOG[m]['tier'] == want else 1
             health = 0 if s['healthy'] else 1
-            return (health, tier, -(s['last_ok'] or 0))
+            learned = self._learned(m, role)
+            return (health, tier, learned, -(s['last_ok'] or 0))
 
         return sorted(available, key=rank)
+
+    @staticmethod
+    def _learned(model, role):
+        """Model Intelligence tiebreak: same-tier models with proven scores go
+        first; unknown models keep their position (0.0)."""
+        try:
+            import model_intelligence as _mi
+            kind = {'architect': 'architecture', 'developer': 'code', 'debugger': 'debug',
+                    'reviewer': 'review', 'game_designer': 'design'}.get(role, 'general')
+            ranked = _mi.rank_models([model], kind)
+            entry = _mi.scores().get('%s|%s' % (model, kind)) or _mi.scores().get('%s|general' % model)
+            return -entry['score'] if entry and (entry['ok'] + entry['fail']) >= 3 else 0.0
+        except Exception:
+            return 0.0
 
 
 HEALTH = HealthRegistry()

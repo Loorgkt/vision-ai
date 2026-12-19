@@ -93,6 +93,7 @@ class FreeModelGateway:
                     if len(raw)>1_000_000: raise WorkflowError('Model response too large')
                     parsed=json.loads(raw);choice=parsed['choices'][0];text=choice['message']['content']
                     model_router.HEALTH.mark_result(model, True, latency_ms=(time.time()-started)*1000)
+                    _record_outcome(model, role, True, latency_ms=(time.time()-started)*1000)
                     served=parsed.get('model') if isinstance(parsed.get('model'),str) else ''
                     if choice.get('finish_reason') in ('length','max_tokens'):
                         raise ModelOutputError('Model response truncated at token budget')
@@ -102,6 +103,7 @@ class FreeModelGateway:
                 except urllib.error.HTTPError as error:
                     last=f'HTTP {error.code}'
                     model_router.HEALTH.mark_result(model, False, error=last)
+                    _record_outcome(model, role, False)
                     if error.code not in (429,502,503,504,520,521,522,523,524): raise WorkflowError(last) from error
                     if error.code == 429:
                         # Rate limit: honour Retry-After (bounded) before the next attempt.
@@ -116,10 +118,23 @@ class FreeModelGateway:
                 except (urllib.error.URLError,TimeoutError) as error:
                     last=type(error).__name__
                     model_router.HEALTH.mark_result(model, False, error=last)
+                    _record_outcome(model, role, False)
                 except (ValueError,KeyError,IndexError,TypeError) as error:
                     raise ModelOutputError('Malformed model response') from error
                 if attempt+1<self.attempts:time.sleep(5)
         raise WorkflowError('Model unavailable: '+last)
+
+
+def _record_outcome(model, role, ok, latency_ms=None):
+    """Feed real call outcomes to Model Intelligence (never raises)."""
+    try:
+        import model_intelligence as _mi
+        _mi.record_outcome(model, {'architect': 'architecture', 'developer': 'code',
+                                  'debugger': 'debug', 'reviewer': 'review',
+                                  'game_designer': 'design'}.get(role, 'general'),
+                           ok, latency_ms=latency_ms)
+    except Exception:
+        pass
 
 
 def _load_json(candidate):

@@ -39,36 +39,54 @@ SERVICE_ENTRY = ('app.py', 'server.py', 'main.py')
 # ---------------- architecture (cross-file, pure static) ----------------
 
 def _import_graph(files):
-    """Module-level import edges plus external roots. Never imports project code."""
+    """Module-level import edges plus external roots. Never imports project code.
+    Keys are FULL dotted module names (pkg.a, packages as pkg), so package
+    layouts resolve to the right files instead of collapsing to one root."""
     stdlib = getattr(sys, 'stdlib_module_names', frozenset())
+    known = {}
+    for f in files:
+        if not f['path'].endswith('.py'):
+            continue
+        dotted = f['path'][:-3].replace('/', '.')
+        if dotted.endswith('.__init__'):
+            dotted = dotted[:-len('.__init__')]
+        known[dotted] = f
+    packages = {'.'.join(m.split('.')[:-1]) for m in known if '.' in m}
     graph = {}
     external = {}
-    for f in files:
-        path, content = f['path'], f['content']
-        if not path.endswith('.py'):
-            continue
-        module = path[:-3].replace('/', '.').split('.')[0]
+    for module, f in known.items():
+        content = f['content']
         try:
             tree = ast.parse(content)
         except SyntaxError:
             graph.setdefault(module, {'internal': set(), 'external': set()})['error'] = True
             continue
         node_map = graph.setdefault(module, {'internal': set(), 'external': set()})
+        base_pkg = '.'.join(module.split('.')[:-1])
         for node in ast.walk(tree):
-            names = []
+            specs = []
             if isinstance(node, ast.Import):
-                names = [(a.name, 0) for a in node.names]
+                specs = [(a.name, 0) for a in node.names]
             elif isinstance(node, ast.ImportFrom):
-                names = [(node.module or '', node.level)]
-            for name, level in names:
+                if node.level > 0 and base_pkg:
+                    target = base_pkg
+                    for _ in range(node.level - 1):
+                        target = '.'.join(target.split('.')[:-1])
+                    prefix = '%s.%s' % (target, node.module) if node.module else target
+                    specs = [(prefix, 0)] + [('%s.%s' % (prefix, a.name), 0) for a in node.names]
+                elif node.module:
+                    specs = [(node.module, 0)] + [('%s.%s' % (node.module, a.name), 0)
+                                                  for a in node.names]
+            for name, level in specs:
                 root = name.split('.')[0]
                 if not root:
                     continue
-                if level > 0:
+                if name in known:
+                    node_map['internal'].add(name)
+                elif root in known:
                     node_map['internal'].add(root)
-                elif any(f['path'].startswith(root.replace('.', '/')) or
-                         f['path'][:-3].replace('/', '.') == name for f in files):
-                    node_map['internal'].add(root)
+                elif root in packages:
+                    pass  # package prefix of an already-resolved submodule import
                 elif root in stdlib:
                     continue
                 else:
@@ -96,6 +114,12 @@ def _import_cycles(graph):
     for module in sorted(graph):
         walk(module, [])
     return cycles
+
+
+def internal_graph(files):
+    """Public normalized import adjacency: {path: [internal deps]}."""
+    graph, _external = _import_graph(files)
+    return {p: sorted(v.get('internal', ())) for p, v in graph.items()}
 
 
 def architecture_report(files):

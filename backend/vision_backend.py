@@ -211,6 +211,49 @@ def validate_autonomous_run(payload):
     return payload
 
 
+def validate_design_run(payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected an object')
+    allowed = {'goal', 'allow_external_model', 'files'}
+    if not set(payload) <= allowed or 'goal' not in payload:
+        raise ValueError('Unexpected design_run fields')
+    if not isinstance(payload['goal'], str) or not 3 <= len(payload['goal'].strip()) <= 2000:
+        raise ValueError('goal must be 3..2000 characters')
+    if payload.get('allow_external_model') is not True:
+        raise ValueError('design_run consults an external free model; set '
+                         'allow_external_model to true after consent')
+    return payload
+
+
+def validate_debug_run(payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected an object')
+    allowed = {'error_output', 'files', 'allow_external_model', 'allow_trusted_execution'}
+    if not set(payload) <= allowed or 'error_output' not in payload or 'files' not in payload:
+        raise ValueError('Unexpected debug_run fields')
+    if not isinstance(payload['error_output'], str) or not 3 <= len(payload['error_output']) <= 20000:
+        raise ValueError('error_output must be 3..20000 characters')
+    if not isinstance(payload['files'], list) or not payload['files']:
+        raise ValueError('files must be a non-empty list')
+    return payload
+
+
+def validate_game_run(payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected an object')
+    allowed = {'goal', 'engine', 'files', 'allow_external_model', 'allow_trusted_execution'}
+    if not set(payload) <= allowed or 'goal' not in payload:
+        raise ValueError('Unexpected game_run fields')
+    if not isinstance(payload['goal'], str) or not 3 <= len(payload['goal'].strip()) <= 2000:
+        raise ValueError('goal must be 3..2000 characters')
+    if payload.get('engine') not in ('godot4', 'unity', 'unreal'):
+        raise ValueError('engine must be godot4, unity or unreal')
+    if payload.get('allow_external_model') is not True:
+        raise ValueError('game_run consults an external free model; set '
+                         'allow_external_model to true after consent')
+    return payload
+
+
 def validate_quality_run(payload):
     # Quality Engine (module 1): deterministic analysis — no model calls.
     # Static categories are safe; the performance probe executes the project's
@@ -391,6 +434,12 @@ class Store:
             validate_web_control_run(payload)
         elif kind == 'autonomous_run':
             validate_autonomous_run(payload)
+        elif kind == 'design_run':
+            validate_design_run(payload)
+        elif kind == 'debug_run':
+            validate_debug_run(payload)
+        elif kind == 'game_run':
+            validate_game_run(payload)
         elif kind == 'image_job':
             validate_image_job(payload)
         elif kind == 'video_job':
@@ -519,6 +568,48 @@ class Worker:
                     runner = planning.PlanExecutor(factory(), work_root, executor_factory=executor_factory)
                     result = runner.run(payload['goal'], board=payload.get('board'),
                                         files=payload.get('files'))
+                elif kind == 'design_run':
+                    intel = _load_sibling('vision_intelligence', 'intelligence.py')
+                    agent_mod = load_agent_module()
+                    gw_factory = self.gateway_factory or agent_mod.FreeModelGateway
+                    requirements = intel.analyze_requirements(payload['goal'], gw_factory())
+                    design = intel.design_architecture(payload['goal'], requirements,
+                                                       gw_factory(), existing=payload.get('files'))
+                    review = intel.self_check_design(payload['goal'], requirements, design, gw_factory())
+                    log = intel.DecisionLog()
+                    log.from_design(design)
+                    analysis = None
+                    if payload.get('files'):
+                        analysis = intel.analyze_code_architecture(payload['files'], design)
+                    result = {'requirements': requirements, 'design': design, 'review': review,
+                              'decision_log': log.entries(), 'code_analysis': analysis}
+                elif kind == 'debug_run':
+                    diag = _load_sibling('vision_diagnostics', 'diagnostics.py')
+                    agent_mod = load_agent_module()
+                    gw_factory = self.gateway_factory or agent_mod.FreeModelGateway
+                    evidence = diag.root_cause_analysis(payload['error_output'], payload['files'],
+                                                        gateway=gw_factory())
+                    result = {'root_cause': evidence,
+                              'classified': evidence['classified'],
+                              'related_files': evidence['related_files']}
+                elif kind == 'game_run':
+                    gdev = _load_sibling('vision_game_dev', 'game_dev.py')
+                    agent_mod = load_agent_module()
+                    gw_factory = self.gateway_factory or agent_mod.FreeModelGateway
+                    executor_factory = None
+                    if payload.get('allow_trusted_execution'):
+                        def executor_factory(project_dir):
+                            from restricted_executor import RestrictedExecutor
+                            return RestrictedExecutor(project_dir, cpu_seconds=30, wall_seconds=60,
+                                                      memory_mb=192, network='none')
+                    design = gdev.game_design(payload['goal'], gw_factory())
+                    structural = None
+                    checks = None
+                    if payload.get('files'):
+                        structural = gdev.validate_project(payload['engine'], payload['files'])
+                        checks = gdev.engine_checks(payload['engine'], payload['files'],
+                                                   executor_factory=executor_factory)
+                    result = {'design': design, 'structural': structural, 'engine_checks': checks}
                 elif kind == 'autonomous_run':
                     executor_factory = None
                     if payload.get('allow_trusted_execution'):
@@ -986,7 +1077,8 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run', 'build_run', 'web_control_run', 'autonomous_run'):
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run', 'build_run', 'web_control_run', 'autonomous_run',
+                                                    'design_run', 'debug_run', 'game_run'):
                     return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run, quality_run, understand_run and plan_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
@@ -1017,6 +1109,11 @@ def main():
     if len(token) < 32 or not token.isascii() or not token.isprintable() or any(ch.isspace() for ch in token):
         parser.error('VISION_BACKEND_TOKEN must be an ASCII token of at least 32 characters')
     store = Store(args.data_dir)
+    try:
+        import model_intelligence as _mi
+        _mi.configure(Path(args.data_dir) / 'model_scores.json')
+    except Exception:
+        pass  # model scores are a best-effort enhancement
     worker = Worker(store)
     projects_mod = load_projects_module()
     projects_store = projects_mod.ProjectStore(Path(args.data_dir) / 'projects.db')
