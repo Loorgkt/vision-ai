@@ -524,16 +524,30 @@ class CreatorStudio(AppStudio):
         json_only = 'Return only a valid JSON object, no markdown or comments.'
 
         plan, model = self._validated('architect',
-            json_only + ' Shape: {"summary":"...","steps":["..."]}. At most 6 steps. Never claim code ran.',
+            json_only + ' Shape: {"summary":"...","steps":["..."],"files":["path1","path2"]}. At most 6 steps. '
+            'List EVERY file to generate in "files". Never claim code ran.',
             goal, self._valid_plan)
         state['plan'] = plan
         _events_note(state, 'architect', 'Architecture received', model)
 
-        files, model = self._validated('developer',
-            json_only + ' Shape: {"files":[{"path":"relative/path","content":"full text"}]} matching the '
+        # Batched generation (R1 machinery): big files are generated one batch at
+        # a time so the model's token budget can never truncate the project.
+        manifest = plan.get('files') or []
+        files, model = aw.fill_files(
+            self._validated, goal, plan, manifest, [],
+            small_prompt=' Shape: {"files":[{"path":"relative/path","content":"full text"}]} matching the '
             'requirements EXACTLY (required entry/test files listed in the goal). Tests must be hermetic and '
             're-runnable: tempfile for all file state, bind sockets to port 0 (never a fixed port), pass '
-            'repeatedly in any order. No secrets; never claim tests ran.', goal, self._valid_files)
+            'repeatedly in any order. No secrets; never claim tests ran.',
+            batch_prompt=' Generate ONLY the files listed in "generate_only", full content, consistent with '
+            '"files_done" and the requirements. Hermetic tests (tempfile for all file state, bind sockets to '
+            'port 0). No secrets; never claim tests ran.',
+            validate_full=self._valid_files,
+            validate_batch=lambda lst: aw.validate_files(lst),
+            max_batch=2, batch_always=bool(manifest))
+        # Kind rules (entry/test requirements) apply to the assembled project
+        # even though per-batch validation deliberately skips them.
+        files = self._valid_files({'files': files})
         state['files'] = files
         _events_note(state, 'developer', f'Generated {len(files)} files', model)
 

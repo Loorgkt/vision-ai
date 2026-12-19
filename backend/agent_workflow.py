@@ -248,20 +248,23 @@ def validate_files(files):
 
 
 def fill_files(call, goal, plan, manifest, existing, small_prompt, batch_prompt,
-               validate_full, validate_batch=None, on_batch=None):
+               validate_full, validate_batch=None, on_batch=None, max_batch=None,
+               batch_always=False):
     """Generate project files. Small projects keep the single-call path; projects
     with a large manifest are generated in small batches (R1) so the output is
     never truncated at the model token budget. `existing` supports resuming.
 
     `call(role, system, user, validate)` is the corrective-retry caller;
     `validate_full` shapes a complete project, `validate_batch` shapes one batch.
+    `batch_always=True` forces batching even for small manifests (big single
+    files would otherwise hit the token cap); `max_batch` caps the batch size.
     """
     validate_batch = validate_batch or validate_full
     files = [dict(f) for f in existing or []]
     done = {f['path'] for f in files}
     manifest = manifest or []
     pending = [p for p in manifest if p not in done]
-    if not manifest or (len(manifest) <= BATCH_THRESHOLD and not files):
+    if not batch_always and (not manifest or (len(manifest) <= BATCH_THRESHOLD and not files)):
         ctx = json.dumps({'goal': goal, 'architecture': plan}, ensure_ascii=False)
         got, model = call('developer', json_only + small_prompt, ctx, validate_full)
         return got, model
@@ -269,7 +272,7 @@ def fill_files(call, goal, plan, manifest, existing, small_prompt, batch_prompt,
         return files, None
     model = None
     while pending:
-        batch = pending[:BATCH_SIZE]
+        batch = pending[:max_batch or BATCH_SIZE]
         wanted = set(batch)
 
         def batch_validator(data, wanted=wanted):

@@ -318,3 +318,56 @@ def test_extra_env_is_explicit_and_safe():
         RestrictedExecutor(tempfile.mkdtemp(), extra_env={'lower': 'x'})
     with pytest.raises(ValueError):
         RestrictedExecutor(tempfile.mkdtemp(), extra_env={'OK': 'x' * 600})
+
+
+def _mod(name, value):
+    return ('V = %d\n\ndef main():\n    return V\n\n\nif __name__ == "__main__":\n    print(main())\n' % value)
+
+
+def _tmod(name, value):
+    return ('import unittest\nimport %s\n\nclass T(unittest.TestCase):\n'
+            '    def test_%s(self):\n        self.assertEqual(%s.V, %d)\n'
+            % (name, name, name, value))
+
+
+def test_batched_generation_survives_token_budget(tmp_path):
+    """Big projects are generated in batches of <=2 files per call (R1 machinery)
+    — a single oversized response can never truncate the project."""
+    plan = {'summary': 'split', 'steps': ['one', 'two'],
+            'files': ['main.py', 'util.py', 'test_main.py', 'test_util.py']}
+    gw = tc.Fake({'architect': [plan],
+                  'developer': [tc.files_resp(('main.py', _mod('main', 1)),
+                                              ('util.py', _mod('util', 2))),
+                                tc.files_resp(('test_main.py', _tmod('main', 1)),
+                                              ('test_util.py', _tmod('util', 2)))]})
+    studio = creators.CreatorStudio('program', gw, tmp_path / 'w')
+    state = studio.build('two small modules with tests')
+    paths = sorted(f['path'] for f in state['files'])
+    assert paths == ['main.py', 'test_main.py', 'test_util.py', 'util.py']
+    ok = {c['check']: c for c in state['checks']}
+    assert ok['unittest']['ok'], ok['unittest']
+
+
+def test_batch_rejects_wrong_paths(tmp_path):
+    plan = {'summary': 'split', 'steps': ['one'],
+            'files': ['main.py', 'util.py', 'test_main.py']}
+    gw = tc.Fake({'architect': [plan],
+                  'developer': [tc.files_resp(('wrong.py', 'nope')),  # rejected: not the batch
+                                tc.files_resp(('main.py', _mod('main', 1)), ('util.py', _mod('util', 2))),
+                                tc.files_resp(('test_main.py', _tmod('main', 1)))]})
+    studio = creators.CreatorStudio('program', gw, tmp_path / 'w')
+    state = studio.build('module with tests')
+    paths = sorted(f['path'] for f in state['files'])
+    assert paths == ['main.py', 'test_main.py', 'util.py']
+
+
+def test_batched_project_still_enforces_kind_rules(tmp_path):
+    plan = {'summary': 'no tests', 'steps': ['one'], 'files': ['main.py']}
+    gw = tc.Fake({'architect': [plan], 'developer': [tc.files_resp(('main.py', _mod('main', 1)))]})
+    studio = creators.CreatorStudio('program', gw, tmp_path / 'w')
+    try:
+        studio.build('program without tests')
+    except Exception:
+        pass  # kind rule (test_*.py required) must reject the batched result
+    else:
+        raise AssertionError('kind rules must apply to batched generation too')
