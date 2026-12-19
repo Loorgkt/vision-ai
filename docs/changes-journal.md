@@ -99,3 +99,11 @@
   agent_system (bounded tool-calling loop); MockLLM — реальный OpenAI-совместимый
   мок-апстрим (пишет Authorization, отвечает); `_probe_chat_proxy` — круговой прогон
   сервис→mock LLM→ответ; `RestrictedExecutor.extra_env` (валидация ключей, без VISION_*).
+
+## R9 завершён + итоговый аудит R6–R9 (2026-12-19)
+- ЖИВЬЁМ R9: ai_app ✅ (ai_proxy_protocol: bearer_sent=true, answer_seen=true),
+  rag ✅, agent_system ✅. Итог по этапам: R6 11/11, R7 9/9, R8 4/4, R9 3/3.
+- ИСПРАВЛЕНО по живой приёмке: обрезка генерации (пакетный fill_files, ≤2 файлов/вызов,
+  форма ответа в промпте, терпимость к плоскому словарю, спасение path/content-пар из
+  сломанного JSON), KINDS, Godot-INI пробелы, place.tree, /version.
+- АУДИТ: docs/audit-r6-r9.md; анализ шести возможных модулей: docs/analysis-six-engines.md.
