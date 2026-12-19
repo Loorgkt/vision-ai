@@ -268,6 +268,9 @@ class PlanExecutor:
         manifest = task['files']
         plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
                      'current_task': task['id']}
+        knowledge = kn.knowledge_context('%s %s %s' % (goal, task.get('title', ''),
+                                                       ' '.join(manifest)))
+        self.last_knowledge = knowledge
         small_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY '
                         'the files requested in "generate_only", consistent with "files_done". '
                         'Hermetic tests (tempfile, port 0). No secrets; never claim tests ran. '
@@ -279,7 +282,8 @@ class PlanExecutor:
                         'Plain JSON escaping; keep each file under 250 lines.')
         files, model = aw.fill_files(
             lambda role, system, user, validate: self._validated(role, system, user, validate),
-            goal, plan_view, manifest, [], small_prompt, batch_prompt,
+            goal + ('\n\n' + knowledge if knowledge else ''), plan_view, manifest, [],
+            small_prompt, batch_prompt,
             aw.validate_files, validate_batch=lambda lst: aw.validate_files(lst),
             max_batch=2, batch_always=True)
         return files, model
@@ -333,7 +337,8 @@ class PlanExecutor:
                     accumulated)
                 accumulated.extend(task_files)
                 have |= {f['path'] for f in task_files}
-                events.append({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model})
+                events.append({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model,
+                               'knowledge_attached': bool(getattr(self, 'last_knowledge', ''))})
             outcomes = run_verify([s for s in task['verify'] if s != 'tests'],
                                  accumulated, self.executor_factory, scope=task['files'])
             deferred_tests = 'tests' in task['verify']
@@ -368,7 +373,7 @@ class PlanExecutor:
         for task in board['tasks']:
             if task['status'] != 'done' or 'tests' not in task['verify']:
                 continue
-            scope = _test_scope_for(task['files'], accumulated)
+            scope = _test_scope_for(task['files'], accumulated) + list(task['files'])
             outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
             if not all(o['ok'] for o in outcomes):
                 for attempt in range(MAX_REPAIRS_PER_TASK):
@@ -380,7 +385,7 @@ class PlanExecutor:
                                   [f for f in fixed if f['path'] not in {x['path'] for x in accumulated}]
                     events.append({'phase': 'repair', 'task': task['id'], 'model': model,
                                    'attempt': attempt + 1, 'files': sorted(overlay)})
-                    scope = _test_scope_for(task['files'], accumulated)
+                    scope = _test_scope_for(task['files'], accumulated) + list(task['files'])
                     outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
                     if all(o['ok'] for o in outcomes):
                         break

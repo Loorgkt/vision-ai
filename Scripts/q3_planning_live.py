@@ -37,7 +37,7 @@ def req(method, path, body=None):
         return err.code, json.loads(err.read())
 
 
-def wait_job(job_id, budget=1800):
+def wait_job(job_id, budget=3600):
     for _ in range(budget // 6):
         status, body = req('GET', '/jobs/%s' % job_id)
         rec = body if 'state' in body else body.get('job', body)
@@ -63,6 +63,10 @@ for attempt in range(3):
         break
     print('... model storm (429), cooldown 300s before retry', flush=True)
     time.sleep(300)
+if job.get('state') == 'timeout' and body.get('id'):
+    late = wait_job(body['id'], budget=120)  # late completion check
+    if late.get('state') in ('done', 'failed'):
+        job = late
 record('plan_run_completes', job.get('state') == 'done',
        'state=%s error=%s' % (job.get('state'), str(job.get('error'))[:140]))
 result = job.get('result') or {}

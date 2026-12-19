@@ -189,6 +189,28 @@ def validate_web_control_run(payload):
     return payload
 
 
+def validate_autonomous_run(payload):
+    if not isinstance(payload, dict):
+        raise ValueError('Expected an object')
+    allowed = {'goal', 'allow_external_model', 'allow_trusted_execution',
+               'build_kind', 'webcheck_url', 'allow_browser_control'}
+    if not set(payload) <= allowed or 'goal' not in payload:
+        raise ValueError('Unexpected autonomous_run fields')
+    goal = payload['goal']
+    if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 2000:
+        raise ValueError('goal must be 3..2000 characters')
+    if payload.get('allow_external_model') is not True:
+        raise ValueError('autonomous_run runs the planning engine with an external '
+                         'free model; set allow_external_model to true after consent')
+    if payload.get('build_kind', 'auto') not in ('auto', 'web_static', 'pwa', 'godot_pc',
+                                                 'android_context', 'docker_context',
+                                                 'unity_build', 'roblox_build'):
+        raise ValueError('unknown build_kind')
+    if payload.get('webcheck_url') and payload.get('allow_browser_control') is not True:
+        raise ValueError('webcheck_url requires allow_browser_control consent')
+    return payload
+
+
 def validate_quality_run(payload):
     # Quality Engine (module 1): deterministic analysis — no model calls.
     # Static categories are safe; the performance probe executes the project's
@@ -367,6 +389,8 @@ class Store:
             validate_build_run(payload)
         elif kind == 'web_control_run':
             validate_web_control_run(payload)
+        elif kind == 'autonomous_run':
+            validate_autonomous_run(payload)
         elif kind == 'image_job':
             validate_image_job(payload)
         elif kind == 'video_job':
@@ -495,6 +519,18 @@ class Worker:
                     runner = planning.PlanExecutor(factory(), work_root, executor_factory=executor_factory)
                     result = runner.run(payload['goal'], board=payload.get('board'),
                                         files=payload.get('files'))
+                elif kind == 'autonomous_run':
+                    executor_factory = None
+                    if payload.get('allow_trusted_execution'):
+                        def executor_factory(project_dir):
+                            from restricted_executor import RestrictedExecutor
+                            return RestrictedExecutor(project_dir, cpu_seconds=30, wall_seconds=60,
+                                                      memory_mb=192, network='none')
+                    auton = _load_sibling('vision_autonomous', 'autonomous.py')
+                    result = auton.run_autonomous(
+                        payload['goal'], payload, factory(),
+                        Path(self.store.directory) / 'autonomous' / jobid,
+                        executor_factory=executor_factory)
                 elif kind == 'web_control_run':
                     webc = _load_sibling('vision_web_control', 'web_control.py')
                     result = webc.run_session(payload['actions'],
@@ -948,7 +984,7 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run', 'build_run', 'web_control_run'):
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run', 'build_run', 'web_control_run', 'autonomous_run'):
                     return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run, quality_run, understand_run and plan_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):

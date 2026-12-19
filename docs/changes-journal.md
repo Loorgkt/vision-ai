@@ -166,3 +166,21 @@
 - Реальный браузерный тест локально: navigate + чтение текста example.com + скриншот — PASS.
 - Job kind `web_control_run`; Dockerfile: playwright 1.63.0 + chromium-headless-shell.
 - Юнит-тесты web_control: 9 (все предохранители). Живая батарея `Scripts/q6_webcontrol_live.py`.
+
+## 2026-12-19 — Autonomous Engineer (единый цикл автономной разработки)
+
+- `backend/autonomous.py` — ТОНКИЙ оркестратор без дублирования движков: композиция
+  Planning Engine (plan/generate/verify/repair), Knowledge Engine (справки идут
+  архитектору И программисту — расширено в planning._generate_task_files),
+  Quality Engine (финальные общие проверки), Build & Deploy (автовыбор вида сборки
+  по стеку: godot_pc/roblox/unity/web_static/docker_context + честные отказы),
+  Computer Control (опциональная проверка ПУБЛИЧНОГО url только с явным
+  согласием allow_browser_control; локальные адреса движок всё равно отказывает).
+- Общий журнал `journal`: одна упорядоченная лента шагов всех агентов и
+  инструментов (start/knowledge/plan-engine/quality/build/webcheck/finish) с
+  моделями, статусами, артефактами и отказами.
+- Job kind `autonomous_run` (consent allow_external_model обязателен;
+  webcheck_url ⇔ allow_browser_control); PWA-клиент submitAutonomous.
+- Тесты autonomous: 7 (полный цикл, знания доходят до программиста, согласия,
+  честные отказы, ok-флаг честен, отсутствие дублирования движков).
+- Полный набор: 190 passed, 1 skipped.
