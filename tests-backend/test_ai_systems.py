@@ -371,3 +371,15 @@ def test_batched_project_still_enforces_kind_rules(tmp_path):
         pass  # kind rule (test_*.py required) must reject the batched result
     else:
         raise AssertionError('kind rules must apply to batched generation too')
+
+
+def test_batch_tolerates_flat_map_reply(tmp_path):
+    """The model sometimes replies {"path": "content"} instead of {"files": [...]}
+    — batches must accept both shapes."""
+    plan = {'summary': 'split', 'steps': ['one'], 'files': ['main.py', 'test_main.py']}
+    flat = {'main.py': _mod('main', 1), 'test_main.py': _tmod('main', 1)}
+    gw = tc.Fake({'architect': [plan], 'developer': [flat]})
+    studio = creators.CreatorStudio('program', gw, tmp_path / 'w')
+    state = studio.build('module with tests')
+    paths = sorted(f['path'] for f in state['files'])
+    assert paths == ['main.py', 'test_main.py']

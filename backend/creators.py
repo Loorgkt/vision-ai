@@ -294,7 +294,7 @@ class CreatorStudio(AppStudio):
         return TEMPLATES[self.kind] + ' User request: ' + user_goal.strip()
 
     def _valid_files(self, data):
-        files = aw.validate_files(data.get('files') if isinstance(data, dict) else None)
+        files = aw.validate_files(data.get('files') if isinstance(data, dict) else data)
         names = {f['path'] for f in files}
         if self.kind in ('app', 'program'):
             if not any(Path(n).name.startswith('test_') and n.endswith('.py') for n in names):
@@ -539,9 +539,9 @@ class CreatorStudio(AppStudio):
             'requirements EXACTLY (required entry/test files listed in the goal). Tests must be hermetic and '
             're-runnable: tempfile for all file state, bind sockets to port 0 (never a fixed port), pass '
             'repeatedly in any order. No secrets; never claim tests ran.',
-            batch_prompt=' Generate ONLY the files listed in "generate_only", full content, consistent with '
-            '"files_done" and the requirements. Hermetic tests (tempfile for all file state, bind sockets to '
-            'port 0). No secrets; never claim tests ran.',
+            batch_prompt=' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY the '
+            'files listed in "generate_only", full content, consistent with "files_done" and the requirements. '
+            'Hermetic tests (tempfile for all file state, bind sockets to port 0). No secrets; never claim tests ran.',
             validate_full=self._valid_files,
             validate_batch=lambda lst: aw.validate_files(lst),
             max_batch=2, batch_always=bool(manifest))

@@ -276,7 +276,11 @@ def fill_files(call, goal, plan, manifest, existing, small_prompt, batch_prompt,
         wanted = set(batch)
 
         def batch_validator(data, wanted=wanted):
-            got = validate_batch(data.get('files') if isinstance(data, dict) else None)
+            if isinstance(data, dict) and 'files' not in data:
+                # tolerate {"path": "content"} flat-map replies from the model
+                data = [{'path': str(k), 'content': v} for k, v in data.items()
+                        if isinstance(v, str)]
+            got = validate_batch(data.get('files') if isinstance(data, dict) else data)
             paths = [f['path'] for f in got]
             if set(paths) != wanted or len(paths) != len(batch):
                 raise WorkflowError('Generate exactly these files: ' + ', '.join(sorted(wanted)))
