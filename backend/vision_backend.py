@@ -527,8 +527,10 @@ class Worker:
                             return RestrictedExecutor(project_dir, cpu_seconds=30, wall_seconds=60,
                                                       memory_mb=192, network='none')
                     auton = _load_sibling('vision_autonomous', 'autonomous.py')
+                    agent_mod = load_agent_module()
+                    gw_factory = self.gateway_factory or agent_mod.FreeModelGateway
                     result = auton.run_autonomous(
-                        payload['goal'], payload, factory(),
+                        payload['goal'], payload, gw_factory(),
                         Path(self.store.directory) / 'autonomous' / jobid,
                         executor_factory=executor_factory)
                 elif kind == 'web_control_run':

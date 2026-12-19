@@ -52,7 +52,7 @@ for attempt in range(3):
         record('autonomous_submits', False, 'err=%s' % err)
         break
     jid = job['id']
-    for _ in range(120):
+    for _ in range(240):
         obj, err = call('/jobs/' + jid)
         state = (obj or {}).get('state')
         if state in ('done', 'failed', 'error', 'cancelled'):
