@@ -300,6 +300,17 @@ def security_scan(payload):
     return {'ok': True, 'errors': [], 'findings': findings}
 
 
+def knowledge_search(payload):
+    """Knowledge Engine: offline documentation retrieval (bounded, no network)."""
+    import os as _os
+    import sys as _sys
+    here = _os.path.dirname(_os.path.abspath(__file__))
+    if here not in _sys.path:
+        _sys.path.insert(0, here)
+    import knowledge as _knowledge
+    return _knowledge.knowledge_search_tool(payload)
+
+
 # ---------------- registry ----------------
 
 class ToolRegistry:
@@ -313,6 +324,7 @@ class ToolRegistry:
             'docs_search': {'description': 'Search the offline documentation bundle', 'handler': docs_search},
             'complexity_check': {'description': 'Quality Engine: per-function size, nesting and branch complexity (AST)', 'handler': complexity_check},
             'security_scan': {'description': 'Quality Engine: dangerous-pattern detection with line precision (AST)', 'handler': security_scan},
+            'knowledge_search': {'description': 'Knowledge Engine: offline docs retrieval (python/http/godot/unity/roblox/sql/testing)', 'handler': knowledge_search},
         }
         self._state = {name: {'enabled': True, 'calls': 0, 'errors': 0} for name in self._tools}
         self._journal = []

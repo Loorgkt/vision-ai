@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sandbox'))
 import agent_workflow as aw  # noqa: E402
+import knowledge as kn  # noqa: E402
 import tools_registry as tr  # noqa: E402
 
 
@@ -187,12 +188,16 @@ class PlanExecutor:
         if previous is not None:
             extra = (' Previous board (keep done tasks and their ids unchanged): '
                      + json.dumps({'tasks': previous['tasks']}, ensure_ascii=False))
+        goal_with_knowledge = goal
+        context = kn.knowledge_context(goal)
+        if context:
+            goal_with_knowledge = goal + '\n\n' + context
         data, model = self._validated('architect',
             self.json_only + ' Shape: {"tasks":[{"id":"t1","title":"...","deps":[],"files":["path"],'
             '"verify":["tests"| "file:path" | "tool:name:path"],"status":"pending"}]} with 4..'
             '%d tasks forming a dependency DAG for the goal. Each task lists the files it adds. '
             'Use verify "tests" for code tasks. Never claim work ran.%s' % (MAX_TASKS, extra),
-            goal, normalize_board)
+            goal_with_knowledge, normalize_board)
         return data, model
 
     def _generate_task_files(self, goal, board, task, accumulated):
