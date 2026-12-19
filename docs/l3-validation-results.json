@@ -1,21 +1,13 @@
 {
- "at": 1797712242.8124304,
+ "at": 1797718020.8810556,
  "checks": {
   "autonomous_cycle": {
    "ok": false,
-   "detail": "patience exhausted (job continues server-side)"
+   "detail": "'ProjectMemory' object has no attribute 'project_snapshot'"
   },
   "memory_continuation": {
    "ok": false,
-   "detail": "Model unavailable: HTTP 429"
-  },
-  "multi_agent": {
-   "ok": false,
-   "detail": "chosen must be one of the option names in architect response"
-  },
-  "game3d_real_engine": {
-   "ok": false,
-   "detail": "Unknown role"
+   "detail": "'ProjectMemory' object has no attribute 'project_snapshot'"
   }
  }
 }

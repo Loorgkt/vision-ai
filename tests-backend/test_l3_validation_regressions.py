@@ -99,3 +99,17 @@ def test_dead_provider_yields_structured_result_not_a_crash(tmp_path):
     assert out['status_counts'] == {'unverified': 1}
     assert out['journal'], 'failures must be journaled'
     assert '429' in out['error']
+
+
+def test_board_survives_malformed_file_paths():
+    """A stressed provider emitting one bad path must not fail the whole board."""
+    import importlib
+    planning = importlib.import_module('planning')
+    board = planning.normalize_board({'tasks': [
+        {'id': 't1', 'title': 'one', 'deps': [], 'files': ['good.py', '/abs/bad.py', 42],
+         'verify': ['tests'], 'status': 'pending'},
+        {'id': 't2', 'title': 'two', 'deps': ['t1'], 'files': ['../escape.py', 'ok2.py'],
+         'verify': ['tests'], 'status': 'pending'},
+    ]})
+    assert board['tasks'][0]['files'] == ['good.py']
+    assert board['tasks'][1]['files'] == ['ok2.py']

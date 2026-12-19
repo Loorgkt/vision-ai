@@ -64,8 +64,11 @@ def normalize_board(data):
         if not isinstance(deps, list) or any(not isinstance(d, str) for d in deps):
             raise PlanningError('Invalid deps')
         files = item.get('files') or []
-        if not isinstance(files, list) or any(not _valid_path(p) for p in files):
+        if not isinstance(files, list):
             raise PlanningError('Invalid task files')
+        # A single malformed path from a stressed provider must not fail the
+        # whole board: drop invalid entries, keep the valid ones (validation run).
+        files = [p for p in files if isinstance(p, str) and _valid_path(p)]
         verify = item.get('verify') or []
         if not isinstance(verify, list) or any(not isinstance(v, str) for v in verify):
             raise PlanningError('Invalid verify list')

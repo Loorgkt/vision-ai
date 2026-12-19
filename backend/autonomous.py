@@ -174,7 +174,9 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'failed_phase': 'design', 'error': str(error)[:200],
         }
         if project_id:
-            out['memory'] = memory.project_snapshot(project_id)
+            out['memory'] = {'decisions': memory.decisions(project_id),
+                             'checkpoints': memory.checkpoints(project_id),
+                             'history': memory.runs(project_id)}
         return out
 
     log.from_design(design)
@@ -198,7 +200,23 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
 
     # ---- 6) execution via the Planning Engine ----
     planner = planning.PlanExecutor(gateway, work_root / 'plan', executor_factory=executor_factory)
-    state = planner.run(goal_context, replan=True)
+    try:
+        state = planner.run(goal_context, replan=True)
+    except Exception as error:
+        journal.add('plan-engine', 'execution failed: %s' % str(error)[:160], ok=False)
+        out = {
+            'ok': False, 'files': [], 'status_counts': {'unverified': 1}, 'verify': {},
+            'quality': {}, 'engine_checks': {}, 'diagnostics': [], 'artifact': None,
+            'board': {'goal': goal, 'tasks': [], 'parallel': False},
+            'decision_log': log.entries(),
+            'journal': list(journal.entries),
+            'failed_phase': 'plan-engine', 'error': str(error)[:200],
+        }
+        if project_id:
+            out['memory'] = {'decisions': memory.decisions(project_id),
+                             'checkpoints': memory.checkpoints(project_id),
+                             'history': memory.runs(project_id)}
+        return out
     for event in state.get('events', []):
         journal.add('plan-engine', '%s %s' % (event.get('phase'), event.get('task') or ''),
                     **{k: v for k, v in event.items() if k not in ('phase', 'task')})
@@ -342,7 +360,10 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         'diagnostics': diagnostics_report,
         'quality': quality_result, 'engine_checks': engine_result,
         'build': build_result, 'webcheck': webcheck,
-        'build_kind': kind, 'journal': journal.entries}
+        'build_kind': kind, 'journal': journal.entries,
+        'memory': ({'decisions': memory.decisions(project_id),
+                    'checkpoints': memory.checkpoints(project_id),
+                    'history': memory.runs(project_id)} if project_id else {})}
 
 
 def aw_validate_files(raw):
