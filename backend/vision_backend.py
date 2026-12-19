@@ -849,8 +849,8 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run'):
-                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job and tool_run are supported; code execution is disabled'})
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run'):
+                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run and quality_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
                     return self.reply(400, {'error': 'invalid idempotency key'})
