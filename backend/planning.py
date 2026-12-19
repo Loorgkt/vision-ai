@@ -234,8 +234,18 @@ class PlanExecutor:
         self.json_only = 'Return only a valid JSON object, no markdown or comments.'
 
     def _validated(self, role, system, user, validator):
-        return aw.AgentWorkflow(self.gateway, self.work_root / 'plan-checkpoint.json').call_validated(
-            role, system, user, validator)
+        # bounded retries with exponential backoff: the free provider has 429 storms
+        last = None
+        for attempt in range(4):
+            try:
+                return aw.AgentWorkflow(self.gateway, self.work_root / 'plan-checkpoint.json').call_validated(
+                    role, system, user, validator)
+            except aw.ModelOutputError as error:
+                last = error
+                if '429' not in str(error) and 'Model unavailable' not in str(error):
+                    raise
+                time.sleep(8 * (2 ** attempt))
+        raise last
 
     def plan_board(self, goal, previous=None):
         extra = ''

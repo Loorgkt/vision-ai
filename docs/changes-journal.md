@@ -126,3 +126,43 @@
 - ЖИВЬЁМ 11/11: факты резюме сверены скриптом с файлами; improve_safe: overlay,
   журнал, calc.py реально исправлен (a-b → a+b).
 - ИСПРАВЛЕНО: stdlib попадал во «внешние зависимости» общего графа.
+
+## 2026-12-19 — Модули 3–6 (шестизвёздная программа)
+
+### Модуль 3 Planning Engine (commits 0650050..807e8c3e)
+- `backend/planning.py`: доска задач (DAG), реальная верификация (file:/tool:/tests),
+  PlanExecutor с генерацией по задачам, один переплан, resume с сохранением done.
+- Живые итерации вскрыли и починили: scoped-тесты задач (чтобы ранние задачи
+  не падали на будущих модулях), отложенная верификация тестов после генерации
+  (кросс-файловые тесты в поздних задачах), правило «нет тестируемого кода» для
+  __init__/конфигов, ограниченный repair-проход (2 попытки) с контекстом падения,
+  матчер области тестов для `from pkg import module`, переоткрытие failed-задач
+  при resume, импорт-дисциплина полных пакетных путей в промптах.
+- Юнит-тесты planning: 15. Job kind `plan_run` (allow_external_model + allow_trusted_execution).
+
+### Модуль 4 Knowledge Engine (commit c7bee4a..)
+- `backend/knowledge/` — 7 самописных шпаргалок (python stdlib, web/http, godot4,
+  roblox luau, unity cs, sql, python testing); `backend/knowledge.py` — секционный
+  tf-поиск (паттерн R9), ограниченная выдача, нулевой сетевой доступ;
+  инструмент `knowledge_search`; авто-подкладка справок в промпт архитектора.
+- Тесты: recall@1 ≥ 80% на 20 вопросах, границы выдачи, сетевая изоляция, auto-attach.
+- Живая батарея `Scripts/q4_knowledge_live.py`: 6/7 (tool_run-путь ждал свободный диспайчер).
+
+### Модуль 5 Build & Deploy (commit c7bee4a..)
+- `backend/builders.py`: web_static/pwa (инъекция manifest+sw+icon), godot_pc
+  (валидация main_scene; честный отказ для C#/.NET), android_context (отказ SDK внятно
+  указан), docker_context (сборочный tar с Dockerfile), unity/roblox — исходники +
+  явный отказ полной сборки. Артефакты детерминированы. Job kind `build_run`.
+- Юнит-тесты builders: 10 (детерминизм, отказы, безопасные пути).
+- Живая батарея `Scripts/q5_build_live.py`.
+
+### Модуль 6 Computer Control (commit c7bee4a..)
+- `backend/web_control.py`: безопасный web_control (Playwright) — действия
+  navigate/click/type/press/read_text/screenshot/wait/close; только http/https;
+  отказ приватных/loopback/metadata-IP (DNS-rebinding guard); деструктивные
+  действия — только с per-action `confirm: true`; полный журнал сессии;
+  согласие `allow_browser_control` обязательно; БЕЗ eval JS; локальное управление
+  ПК — отдельный этап (не входит).
+- Реальный браузерный тест локально: navigate + чтение текста example.com + скриншот — PASS.
+- Job kind `web_control_run`; Dockerfile: playwright 1.63.0 + chromium-headless-shell.
+- Юнит-тесты web_control: 9 (все предохранители). Живая батарея `Scripts/q6_webcontrol_live.py`.

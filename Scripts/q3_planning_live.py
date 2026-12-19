@@ -53,9 +53,16 @@ GOAL = ('Build a small but complete task-manager product in Python stdlib only: 
         'tests for EVERY module. Break the work into AT LEAST 12 small tasks with '
         'dependencies between them. Each task lists exactly the files it adds.')
 
-status, body = req('POST', '/jobs', {'kind': 'plan_run', 'payload': {
-    'goal': GOAL, 'allow_external_model': True, 'allow_trusted_execution': True}})
-job = wait_job(body.get('id', '')) if status in (200, 202) else {'state': 'submit-%s' % status}
+result = {}
+job = {}
+for attempt in range(3):
+    status, body = req('POST', '/jobs', {'kind': 'plan_run', 'payload': {
+        'goal': GOAL, 'allow_external_model': True, 'allow_trusted_execution': True}})
+    job = wait_job(body.get('id', '')) if status in (200, 202) else {'state': 'submit-%s' % status}
+    if job.get('state') != 'failed' or 'Model unavailable' not in str(job.get('error') or ''):
+        break
+    print('... model storm (429), cooldown 300s before retry', flush=True)
+    time.sleep(300)
 record('plan_run_completes', job.get('state') == 'done',
        'state=%s error=%s' % (job.get('state'), str(job.get('error'))[:140]))
 result = job.get('result') or {}
