@@ -39,10 +39,10 @@ def session(actions, allow=True):
         return {'error': err or 'no job id'}
     for _ in range(45):
         obj, err = call('/jobs/' + job['id'])
-        if (obj or {}).get('state') in ('done', 'error'):
+        if (obj or {}).get('state') in ('done', 'failed', 'error', 'cancelled'):
             return obj
         time.sleep(2)
-    return {'error': 'timeout'}
+    return {'error': 'poll-timeout'}
 
 # ---- consent gate is enforced by validation ----
 job, err = call('/jobs', {'kind': 'web_control_run',
@@ -53,18 +53,15 @@ record('consent_gate_live', err is not None and 'consent' in err.lower(),
 
 # ---- SSRF gate is enforced inside the engine ----
 obj = session([{'act': 'navigate', 'target': 'http://169.254.169.254/latest/meta-data/'}])
-res = (obj or {}).get('result') or {}
-job_err = (obj or {}).get('error')
-record('metadata_ip_refused_live', bool(job_err) or res.get('ok') is False or
-       (obj or {}).get('state') == 'error',
-       'state=%s err=%s' % ((obj or {}).get('state'), str(job_err or res.get('error'))[:90]))
+record('metadata_ip_refused_live', obj.get('state') == 'failed'
+       and 'private' in str(obj.get('error', '')).lower(),
+       'state=%s err=%s' % (obj.get('state'), str(obj.get('error'))[:90]))
 
 # ---- destructive gate: click on a delete button without confirm ----
 obj = session([{'act': 'click', 'target': '#delete-account'}])
-res = (obj or {}).get('result') or {}
-job_err = (obj or {}).get('error')
-record('destructive_gate_live', bool(job_err) or res.get('ok') is False or (obj or {}).get('state') == 'error',
-       'state=%s err=%s' % ((obj or {}).get('state'), str(job_err or res.get('error'))[:90]))
+record('destructive_gate_live', obj.get('state') == 'failed'
+       and 'destructive' in str(obj.get('error', '')).lower(),
+       'state=%s err=%s' % (obj.get('state'), str(obj.get('error'))[:90]))
 
 # ---- real browser session where the deployment allows it ----
 obj = session([{'act': 'navigate', 'target': 'https://example.com'},
@@ -72,14 +69,16 @@ obj = session([{'act': 'navigate', 'target': 'https://example.com'},
                {'act': 'read_text', 'target': 'body'}])
 res = (obj or {}).get('result') or {}
 log = res.get('log') or []
+nav = next((e for e in log if e.get('act') == 'navigate'), {})
 read_entry = next((e for e in log if e.get('act') == 'read_text'), {})
+title = (nav.get('result') or {}).get('title', '')
 text = (read_entry.get('result') or {}).get('text', '')
-if res.get('ok') and 'Example Domain' in text:
-    record('live_browser_session', True, 'navigate+read ok, text=%r' % text[:60])
+if res.get('ok') and 'Example Domain' in title and 'example' in text.lower():
+    record('live_browser_session', True, 'navigate+read ok title=%r text=%r' % (title, text[:50]))
 else:
     honest = res.get('ok') is False and bool(res.get('error'))
     record('live_browser_session_honest_refusal', honest,
-           'state=%s error=%s' % ((obj or {}).get('state'), str(res.get('error') or job_err)[:120]))
+           'state=%s error=%s' % ((obj or {}).get('state'), str(res.get('error'))[:120]))
 
 passed = sum(1 for _, ok, _ in RESULTS if ok)
 print('SUMMARY %d/%d' % (passed, len(RESULTS)), flush=True)
