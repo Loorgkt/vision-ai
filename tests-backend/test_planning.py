@@ -167,3 +167,30 @@ def test_failed_task_does_not_block_other_branches(tmp_path):
     assert statuses['t2'] == 'done'  # independent work continues
     assert state['all_done'] is False
     assert state['blocked'] == []
+
+
+def test_deferred_tests_cross_file_layout(tmp_path):
+    """A module task whose tests live in a later task is judged at the post-pass."""
+    b = board(
+        task('t1', files=['calc.py'], verify=['tests']),
+        task('t2', files=['tests/test_calc.py'], verify=['tests'], deps=['t1']))
+    gw = tc.Fake({'architect': [b],
+                  'developer': [
+                      {'files': [{'path': 'calc.py',
+                                  'content': 'def add(a, b):\n    return a + b\n'}]},
+                      {'files': [{'path': 'tests/test_calc.py',
+                                  'content': 'import unittest, calc\n\n'
+                                             'class T(unittest.TestCase):\n'
+                                             '    def test_add(self):\n        self.assertEqual(calc.add(1, 2), 3)\n'}]}]})
+    def factory(project_dir):
+        from restricted_executor import RestrictedExecutor
+        return RestrictedExecutor(project_dir, cpu_seconds=20, wall_seconds=40,
+                                  memory_mb=128, network='none')
+
+    runner = planning.PlanExecutor(gw, tmp_path / 'w', executor_factory=factory)
+    state = runner.run('calc')
+    statuses = {t['id']: t['status'] for t in state['board']['tasks']}
+    assert statuses == {'t1': 'done', 't2': 'done'}, statuses
+    assert state['all_done'] and state['final_tests'] and state['final_tests'][0]['ok']
+    phases = [e['phase'] for e in state['events']]
+    assert phases.count('verify-late') == 2

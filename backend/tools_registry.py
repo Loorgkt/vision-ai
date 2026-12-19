@@ -302,11 +302,6 @@ def security_scan(payload):
 
 def knowledge_search(payload):
     """Knowledge Engine: offline documentation retrieval (bounded, no network)."""
-    import os as _os
-    import sys as _sys
-    here = _os.path.dirname(_os.path.abspath(__file__))
-    if here not in _sys.path:
-        _sys.path.insert(0, here)
     import knowledge as _knowledge
     return _knowledge.knowledge_search_tool(payload)
 

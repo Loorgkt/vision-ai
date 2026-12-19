@@ -151,7 +151,14 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                 wanted = list(scope)
             else:
                 wanted = None
-            if wanted is not None:
+            if wanted is None:
+                modules = [p[:-3].replace('/', '.') for p in by_path
+                           if Path(p).name.startswith('test_')]
+                if not modules:
+                    outcomes.append({'spec': spec, 'ok': True, 'detail': 'no tests to run'})
+                    continue
+                argv = [sys.executable, '-m', 'unittest'] + modules
+            else:
                 modules = [p[:-3].replace('/', '.') for p in wanted
                            if p in by_path and Path(p).name.startswith('test_')]
                 if not modules:
@@ -159,14 +166,42 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                                      'detail': 'no test modules in task scope %s' % wanted})
                     continue
                 argv = [sys.executable, '-m', 'unittest'] + modules
-            else:
-                argv = [sys.executable, '-m', 'unittest', 'discover', '-s', '.', '-p', 'test_*.py']
             result = executor.run(argv)
             outcomes.append({'spec': spec, 'ok': result.exit_code == 0 and not result.timed_out,
                              'detail': (result.stderr or result.stdout or '')[-400:]})
         else:
             outcomes.append({'spec': spec, 'ok': False, 'detail': 'unknown verify spec'})
     return outcomes
+
+
+def _test_scope_for(task_files, all_files):
+    """Tests that belong to a task: its own test files plus accumulated tests
+    that import the task's modules (cross-file test layout is common)."""
+    own = [p for p in task_files if Path(p).name.startswith('test_')]
+    module_roots = {Path(p).stem for p in task_files if p.endswith('.py') and not Path(p).name.startswith('test_')}
+    if not module_roots:
+        return own
+    import ast as _ast
+    extra = []
+    for f in all_files:
+        path = f['path']
+        if path in task_files or not Path(path).name.startswith('test_'):
+            continue
+        try:
+            tree = _ast.parse(f['content'])
+        except SyntaxError:
+            continue
+        for node in _ast.walk(tree):
+            names = []
+            if isinstance(node, _ast.Import):
+                names = [a.name.split('.')[0] for a in node.names]
+            elif isinstance(node, _ast.ImportFrom) and node.module:
+                names = [node.module.split('.')[0]]
+            if any(n in module_roots for n in names):
+                extra.append(path)
+                break
+    return own + extra
+
 
 
 class PlanExecutor:
@@ -243,12 +278,15 @@ class PlanExecutor:
                 accumulated.extend(task_files)
                 have |= {f['path'] for f in task_files}
                 events.append({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model})
-            outcomes = run_verify(task['verify'], accumulated, self.executor_factory,
-                                  scope=task['files'])
-            verify_log[task['id']] = outcomes
+            outcomes = run_verify([s for s in task['verify'] if s != 'tests'],
+                                 accumulated, self.executor_factory, scope=task['files'])
+            deferred_tests = 'tests' in task['verify']
+            verify_log[task['id']] = outcomes + ([{'spec': 'tests', 'ok': None, 'detail': 'deferred'}]
+                                                 if deferred_tests else [])
             if all(o['ok'] for o in outcomes):
                 task['status'] = 'done'
-                events.append({'phase': 'verify', 'task': task['id'], 'ok': True})
+                events.append({'phase': 'verify', 'task': task['id'], 'ok': True,
+                               'deferred_tests': deferred_tests})
             else:
                 task['status'] = 'failed'
                 failed_ids.add(task['id'])
@@ -268,6 +306,21 @@ class PlanExecutor:
                 # a failed task never blocks the engine: the loop continues with
                 # other ready tasks; dependents of failed tasks are reported as
                 # blocked instead of silently stalling.
+
+        # deferred 'tests' verification runs once all generation is finished so
+        # cross-file test layouts (tests in later tasks) are judged honestly
+        for task in board['tasks']:
+            if task['status'] != 'done' or 'tests' not in task['verify']:
+                continue
+            scope = _test_scope_for(task['files'], accumulated)
+            outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
+            verify_log[task['id']] = [o for o in verify_log.get(task['id'], []) if o.get('ok') is not None] + outcomes
+            if not all(o['ok'] for o in outcomes):
+                task['status'] = 'failed'
+                events.append({'phase': 'verify-late', 'task': task['id'], 'ok': False,
+                               'scope': scope})
+            else:
+                events.append({'phase': 'verify-late', 'task': task['id'], 'ok': True, 'scope': scope})
 
         # aggregate check: the FULL suite once at the end when nothing failed
         status_counts = {s: sum(1 for t in board['tasks'] if t['status'] == s) for s in STATUSES}
