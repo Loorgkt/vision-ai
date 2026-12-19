@@ -124,6 +124,19 @@ def validate_improve_run(payload):
     return True
 
 
+def validate_understand_run(payload):
+    # Project Understanding (module 2): read-only deterministic analysis.
+    # No model, no execution, no edits — nothing can leave the machine.
+    if not isinstance(payload, dict) or not {'files'} <= set(payload):
+        raise ValueError('Expected an object with files')
+    if not set(payload) <= {'files'}:
+        raise ValueError('Unexpected understand_run fields')
+    validate_project({'files': payload['files']})
+    if not isinstance(payload['files'], list) or not 1 <= len(payload['files']) <= 500:
+        raise ValueError('Expected 1..500 files')
+    return True
+
+
 def validate_quality_run(payload):
     # Quality Engine (module 1): deterministic analysis — no model calls.
     # Static categories are safe; the performance probe executes the project's
@@ -294,6 +307,8 @@ class Store:
             validate_improve_run(payload)
         elif kind == 'quality_run':
             validate_quality_run(payload)
+        elif kind == 'understand_run':
+            validate_understand_run(payload)
         elif kind == 'image_job':
             validate_image_job(payload)
         elif kind == 'video_job':
@@ -405,6 +420,9 @@ class Worker:
                     result = self.run_studio(jobid, payload)
                 elif kind == 'improve_run':
                     result = self.run_improve(jobid, payload)
+                elif kind == 'understand_run':
+                    pmap = _load_sibling('vision_project_map', 'project_map.py')
+                    result = pmap.build_map(payload['files'])
                 elif kind == 'quality_run':
                     quality = _load_sibling('vision_quality', 'quality.py')
                     executor_factory = None
@@ -850,8 +868,8 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run'):
-                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run and quality_run are supported; code execution is disabled'})
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run'):
+                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run, quality_run and understand_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
                     return self.reply(400, {'error': 'invalid idempotency key'})

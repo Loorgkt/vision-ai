@@ -40,6 +40,7 @@ SERVICE_ENTRY = ('app.py', 'server.py', 'main.py')
 
 def _import_graph(files):
     """Module-level import edges plus external roots. Never imports project code."""
+    stdlib = getattr(sys, 'stdlib_module_names', frozenset())
     graph = {}
     external = {}
     for f in files:
@@ -68,6 +69,8 @@ def _import_graph(files):
                 elif any(f['path'].startswith(root.replace('.', '/')) or
                          f['path'][:-3].replace('/', '.') == name for f in files):
                     node_map['internal'].add(root)
+                elif root in stdlib:
+                    continue
                 else:
                     node_map['external'].add(root)
                     external[root] = external.get(root, 0) + 1
