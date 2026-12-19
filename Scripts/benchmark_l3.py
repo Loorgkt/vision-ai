@@ -144,6 +144,8 @@ def call(path, payload=None, method='GET'):
             return json.loads(r.read()), None
     except urllib.error.HTTPError as e:
         return None, 'HTTP %s: %s' % (e.code, e.read().decode()[:160])
+    except Exception as e:  # transient DNS/network problems
+        return None, 'network: %s' % e
 
 
 def run_cycle(project):
@@ -158,8 +160,15 @@ def run_cycle(project):
         job, err = call('/jobs', {'kind': 'autonomous_run', 'payload': payload}, method='POST')
         if err or not (job or {}).get('id'):
             return None, err or 'submit failed'
+        misses = 0
         for _ in range(300):
             rec, err = call('/jobs/' + job['id'])
+            if err and rec is None:
+                misses += 1
+                if misses > 8:
+                    return None, 'network unreachable'
+                time.sleep(20)
+                continue
             state = (rec or {}).get('state')
             if state in ('done', 'failed', 'error', 'cancelled'):
                 if state == 'failed' and 'Model unavailable' in str(rec.get('error') or '') and attempt == 0:
@@ -231,6 +240,7 @@ def main():
         run['projects'].append({'id': project['id'], 'state': 'done', 'flags': flags, 'stats': stats})
         print('  %s (%d/%d)' % (' '.join(k for k, v in flags.items() if v),
                                 sum(flags.values()), len(flags)), flush=True)
+        RESULTS_PATH.write_text(json.dumps(history + [run], ensure_ascii=False, indent=1))
     history.append(run)
     RESULTS_PATH.write_text(json.dumps(history, ensure_ascii=False, indent=1))
     total = sum(sum(p.get('flags', {}).values()) for p in run['projects'])
