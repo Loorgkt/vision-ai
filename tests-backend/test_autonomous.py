@@ -2,6 +2,7 @@
 (no duplication), pass knowledge to the developer, run quality + build steps
 and keep one shared journal for every agent action."""
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -135,3 +136,39 @@ def test_no_engine_duplication():
     assert not hasattr(autonomous, 'run_verify')
     # same engine module the job kind uses — no second implementation
     assert Path(autonomous.planning.__file__).resolve() == Path(planning.__file__).resolve()
+
+
+def test_model_json_with_raw_control_chars_is_salvaged():
+    import agent_workflow as aw
+    broken = '{"files": [{"path": "a.html", "content": "<h1>Hi\nthere</h1>"}]}'
+    broken = broken.replace('\\n', chr(10))  # a RAW newline inside the string
+    parsed = aw.parse_json(broken)
+    assert parsed['files'][0]['path'] == 'a.html'
+    assert 'there' in parsed['files'][0]['content']
+
+
+def test_generation_failure_fails_task_but_run_continues():
+    board = {'tasks': [
+        {'id': 't1', 'title': 'broken', 'deps': [], 'files': ['a.py'], 'verify': [], 'status': 'pending'},
+        {'id': 't2', 'title': 'fine', 'deps': [], 'files': ['b.py'], 'verify': ['file:b.py'], 'status': 'pending'},
+    ]}
+
+    class FlakyGateway:
+        def __init__(self):
+            self.dev_calls = 0
+
+        def complete(self, role, system, user):
+            import agent_workflow as aw
+            if role == 'architect':
+                return json.dumps(board), 'flaky-architect'
+            self.dev_calls += 1
+            if self.dev_calls == 1:
+                raise aw.WorkflowError('Model unavailable: HTTP 429')
+            return json.dumps({'files': [{'path': 'b.py', 'content': 'B = 2\n'}]}), 'flaky-dev'
+
+    result, _ = run(gw=FlakyGateway())
+    assert result['status_counts']['failed'] == 1
+    assert result['status_counts']['done'] == 1
+    assert result['ok'] is False
+    phases = [e['phase'] for e in result['journal']]
+    assert 'plan-engine' in phases

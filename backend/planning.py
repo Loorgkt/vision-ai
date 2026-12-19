@@ -332,9 +332,19 @@ class PlanExecutor:
             task = pending[0]
             missing = [p for p in task['files'] if p not in have]
             if missing:
-                task_files, model = self._generate_task_files(
-                    goal, board, {'id': task['id'], 'title': task['title'], 'files': missing},
-                    accumulated)
+                try:
+                    task_files, model = self._generate_task_files(
+                        goal, board, {'id': task['id'], 'title': task['title'], 'files': missing},
+                        accumulated)
+                except aw.WorkflowError as error:
+                    # a generation failure fails THIS task but never aborts the run
+                    task['status'] = 'failed'
+                    failed_ids.add(task['id'])
+                    verify_log.setdefault(task['id'], []).append(
+                        {'spec': 'generate', 'ok': False, 'detail': str(error)[:200]})
+                    events.append({'phase': 'generate-error', 'task': task['id'],
+                                   'error': str(error)[:200]})
+                    continue
                 accumulated.extend(task_files)
                 have |= {f['path'] for f in task_files}
                 events.append({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model,

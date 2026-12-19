@@ -123,7 +123,7 @@ class FreeModelGateway:
 
 
 def _load_json(candidate):
-    return json.loads(candidate,parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+    return json.loads(candidate,strict=False,parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
 
 
 def extract_files_pairs(text):
@@ -131,7 +131,7 @@ def extract_files_pairs(text):
     well-escaped {"path": ..., "content": ...} pairs must not lose the files.
     Every string is decoded strictly with raw_decode, so a truncated content
     string is skipped instead of silently corrupted."""
-    dec = json.JSONDecoder()
+    dec = json.JSONDecoder(strict=False)  # tolerate raw control chars in strings
     pairs = []
     seen = set()
     for match in re.finditer(r'"path"\s*:\s*', text):
