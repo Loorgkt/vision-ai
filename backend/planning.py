@@ -1,0 +1,244 @@
+"""Planning Engine (six-engine program, module 3): board-based planning for
+larger projects — decomposition, dependencies, execution control.
+
+- normalize_board: task DAG validation (unique ids, existing deps, no cycles).
+- PlanExecutor: runs ready tasks in dependency order, generates each task's
+  files with the proven R1 fill_files machinery, verifies with REAL checks
+  (unittest in the limited trusted executor + registry tool checks + file
+  presence), marks statuses, and performs ONE re-planning round via the
+  architect when a task fails verification.
+
+The board is plain JSON so a run can resume with the same board after any
+restart (statuses are preserved; done tasks are never re-executed).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'sandbox'))
+import agent_workflow as aw  # noqa: E402
+import tools_registry as tr  # noqa: E402
+
+
+class PlanningError(aw.WorkflowError):
+    pass
+
+
+MAX_TASKS = 50
+STATUSES = ('pending', 'done', 'failed')
+PATH_RE = re.compile(r'^[A-Za-z0-9_./-]{1,160}$')
+
+
+def _valid_path(p):
+    return (isinstance(p, str) and PATH_RE.fullmatch(p) and not p.startswith('/')
+            and '..' not in p.split('/'))
+
+
+def normalize_board(data):
+    """Validate the task DAG; flatten tolerates minor model sloppiness."""
+    if not isinstance(data, dict):
+        raise PlanningError('Invalid board')
+    raw_tasks = data.get('tasks')
+    if not isinstance(raw_tasks, list) or not 1 <= len(raw_tasks) <= MAX_TASKS:
+        raise PlanningError('Invalid task count')
+    tasks, ids = [], set()
+    for item in raw_tasks:
+        if not isinstance(item, dict):
+            raise PlanningError('Invalid task')
+        tid = item.get('id')
+        if not isinstance(tid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,40}', tid) or tid in ids:
+            raise PlanningError('Invalid or duplicate task id')
+        ids.add(tid)
+        title = item.get('title')
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 300:
+            raise PlanningError('Invalid task title')
+        deps = item.get('deps') or []
+        if not isinstance(deps, list) or any(not isinstance(d, str) for d in deps):
+            raise PlanningError('Invalid deps')
+        files = item.get('files') or []
+        if not isinstance(files, list) or any(not _valid_path(p) for p in files):
+            raise PlanningError('Invalid task files')
+        verify = item.get('verify') or []
+        if not isinstance(verify, list) or any(not isinstance(v, str) for v in verify):
+            raise PlanningError('Invalid verify list')
+        status = item.get('status', 'pending')
+        if status not in STATUSES:
+            raise PlanningError('Invalid task status')
+        tasks.append({'id': tid, 'title': title.strip(), 'deps': list(deps),
+                      'files': list(files), 'verify': list(verify), 'status': status})
+    for task in tasks:
+        for dep in task['deps']:
+            if dep not in ids:
+                raise PlanningError('Unknown dependency %r' % dep)
+            if dep == task['id']:
+                raise PlanningError('Self dependency')
+    order = _topo_order(tasks)
+    return {'tasks': tasks, 'order': order}
+
+
+def _topo_order(tasks):
+    by_id = {t['id']: t for t in tasks}
+    order, state = [], {}
+
+    def visit(tid, stack):
+        if state.get(tid) == 'done':
+            return
+        if tid in stack:
+            raise PlanningError('Dependency cycle: %s' % ' -> '.join(stack + [tid]))
+        if state.get(tid) == 'visiting':
+            return
+        state[tid] = 'visiting'
+        for dep in by_id[tid]['deps']:
+            visit(dep, stack + [tid])
+        state[tid] = 'done'
+        order.append(tid)
+
+    for task in tasks:
+        visit(task['id'], [])
+    return order
+
+
+def ready_tasks(board):
+    """Tasks whose deps are all done and that are still pending."""
+    status = {t['id']: t['status'] for t in board['tasks']}
+    return [t for t in board['tasks']
+            if t['status'] == 'pending' and all(status[d] == 'done' for d in t['deps'])]
+
+
+def run_verify(verify, files, executor_factory=None):
+    """Real verification: file presence, registry tools, real unittest runs."""
+    outcomes = []
+    by_path = {f['path']: f['content'] for f in files}
+    for spec in verify:
+        if spec.startswith('file:'):
+            path = spec[5:]
+            ok = path in by_path and bool(by_path[path].strip())
+            outcomes.append({'spec': spec, 'ok': ok})
+        elif spec.startswith('tool:'):
+            parts = spec.split(':', 2)
+            if len(parts) != 3 or parts[2] not in by_path:
+                outcomes.append({'spec': spec, 'ok': False, 'detail': 'bad tool spec'})
+                continue
+            result = tr.REGISTRY.call(parts[1], {'text': by_path[parts[2]], 'path': parts[2]})
+            bad = [e for e in result.get('errors', []) if e]
+            outcomes.append({'spec': spec, 'ok': result.get('ok', False) and not bad,
+                             'detail': (result.get('errors') or result.get('findings') or [])[:3]})
+        elif spec == 'tests':
+            if executor_factory is None:
+                outcomes.append({'spec': spec, 'ok': False, 'detail': 'trusted execution not granted'})
+                continue
+            import tempfile
+            project_dir = Path(tempfile.mkdtemp(prefix='plan_verify_'))
+            for f in files:
+                target = project_dir / f['path']
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(f['content'])
+            executor = executor_factory(project_dir)
+            result = executor.run([sys.executable, '-m', 'unittest', 'discover', '-s', '.',
+                                   '-p', 'test_*.py'])
+            outcomes.append({'spec': spec, 'ok': result.exit_code == 0 and not result.timed_out,
+                             'detail': (result.stderr or result.stdout or '')[-400:]})
+        else:
+            outcomes.append({'spec': spec, 'ok': False, 'detail': 'unknown verify spec'})
+    return outcomes
+
+
+class PlanExecutor:
+    """Executes a task board with real generation and real verification."""
+
+    def __init__(self, gateway, work_root, executor_factory=None):
+        self.gateway = gateway
+        self.work_root = Path(work_root)
+        self.work_root.mkdir(parents=True, exist_ok=True)
+        self.executor_factory = executor_factory
+        self.json_only = 'Return only a valid JSON object, no markdown or comments.'
+
+    def _validated(self, role, system, user, validator):
+        return aw.AgentWorkflow(self.gateway, self.work_root / 'plan-checkpoint.json').call_validated(
+            role, system, user, validator)
+
+    def plan_board(self, goal, previous=None):
+        extra = ''
+        if previous is not None:
+            extra = (' Previous board (keep done tasks and their ids unchanged): '
+                     + json.dumps({'tasks': previous['tasks']}, ensure_ascii=False))
+        data, model = self._validated('architect',
+            self.json_only + ' Shape: {"tasks":[{"id":"t1","title":"...","deps":[],"files":["path"],'
+            '"verify":["tests"| "file:path" | "tool:name:path"],"status":"pending"}]} with 4..'
+            '%d tasks forming a dependency DAG for the goal. Each task lists the files it adds. '
+            'Use verify "tests" for code tasks. Never claim work ran.%s' % (MAX_TASKS, extra),
+            goal, normalize_board)
+        return data, model
+
+    def _generate_task_files(self, goal, board, task, accumulated):
+        manifest = task['files']
+        plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
+                     'current_task': task['id']}
+        small_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY '
+                        'the files requested in "generate_only", consistent with "files_done". '
+                        'Hermetic tests (tempfile, port 0). No secrets; never claim tests ran. '
+                        'Plain JSON escaping; keep each file under 250 lines.')
+        batch_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY '
+                        'the files in "generate_only" — exactly those paths, complete contents. '
+                        'Plain JSON escaping; keep each file under 250 lines.')
+        files, model = aw.fill_files(
+            lambda role, system, user, validate: self._validated(role, system, user, validate),
+            goal, plan_view, manifest, [], small_prompt, batch_prompt,
+            aw.validate_files, validate_batch=lambda lst: aw.validate_files(lst),
+            max_batch=2, batch_always=True)
+        return files, model
+
+    def run(self, goal, board=None, files=None, replan=True):
+        events = []
+        if board is None:
+            board, model = self.plan_board(goal)
+            events.append({'phase': 'plan', 'model': model, 'tasks': len(board['tasks'])})
+        else:
+            board = normalize_board(board)
+        accumulated = [dict(f) for f in files or []]
+        have = {f['path'] for f in accumulated}
+        verify_log = {}
+
+        for _ in range(MAX_TASKS * 2):
+            pending = ready_tasks(board)
+            if not pending:
+                break
+            task = pending[0]
+            missing = [p for p in task['files'] if p not in have]
+            if missing:
+                task_files, model = self._generate_task_files(
+                    goal, board, {'id': task['id'], 'title': task['title'], 'files': missing},
+                    accumulated)
+                accumulated.extend(task_files)
+                have |= {f['path'] for f in task_files}
+                events.append({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model})
+            outcomes = run_verify(task['verify'], accumulated, self.executor_factory)
+            verify_log[task['id']] = outcomes
+            if all(o['ok'] for o in outcomes):
+                task['status'] = 'done'
+                events.append({'phase': 'verify', 'task': task['id'], 'ok': True})
+            else:
+                task['status'] = 'failed'
+                events.append({'phase': 'verify', 'task': task['id'], 'ok': False,
+                               'failed': [o['spec'] for o in outcomes if not o['ok']]})
+                if replan:
+                    replan = False  # exactly one re-planning round
+                    prev_status = {t['id']: t['status'] for t in board['tasks']}
+                    board, model = self.plan_board(goal, previous=board)
+                    for t in board['tasks']:
+                        if prev_status.get(t['id']) == 'done':
+                            t['status'] = 'done'
+                    events.append({'phase': 'replan', 'model': model, 'tasks': len(board['tasks'])})
+                else:
+                    break
+
+        status_counts = {s: sum(1 for t in board['tasks'] if t['status'] == s) for s in STATUSES}
+        return {'board': board, 'files': accumulated, 'verify': verify_log, 'events': events,
+                'status_counts': status_counts,
+                'all_done': status_counts['failed'] == 0 and status_counts['pending'] == 0}

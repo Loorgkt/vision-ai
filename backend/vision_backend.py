@@ -124,6 +124,28 @@ def validate_improve_run(payload):
     return True
 
 
+def validate_plan_run(payload):
+    # Planning Engine (module 3): board-based planning + execution control.
+    # Generation goes to the external free model; test verification executes
+    # generated code in the limited trusted executor. Both consents explicit.
+    if not isinstance(payload, dict) or not {'goal', 'allow_external_model', 'allow_trusted_execution'} <= set(payload):
+        raise ValueError('Expected an object with goal, allow_external_model, allow_trusted_execution')
+    if not set(payload) <= {'goal', 'allow_external_model', 'allow_trusted_execution', 'board', 'files'}:
+        raise ValueError('Unexpected plan_run fields')
+    goal = payload['goal']
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
+        raise ValueError('Invalid goal')
+    if payload['allow_external_model'] is not True:
+        raise ValueError('plan_run sends the goal to an external free model provider; set allow_external_model to true after consent')
+    if not isinstance(payload['allow_trusted_execution'], bool):
+        raise ValueError('allow_trusted_execution must be a literal true or false')
+    if payload.get('board') is not None and not isinstance(payload['board'], dict):
+        raise ValueError('board must be an object')
+    if payload.get('files') is not None:
+        validate_project({'files': payload['files']})
+    return True
+
+
 def validate_understand_run(payload):
     # Project Understanding (module 2): read-only deterministic analysis.
     # No model, no execution, no edits — nothing can leave the machine.
@@ -309,6 +331,8 @@ class Store:
             validate_quality_run(payload)
         elif kind == 'understand_run':
             validate_understand_run(payload)
+        elif kind == 'plan_run':
+            validate_plan_run(payload)
         elif kind == 'image_job':
             validate_image_job(payload)
         elif kind == 'video_job':
@@ -423,6 +447,20 @@ class Worker:
                 elif kind == 'understand_run':
                     pmap = _load_sibling('vision_project_map', 'project_map.py')
                     result = pmap.build_map(payload['files'])
+                elif kind == 'plan_run':
+                    planning = _load_sibling('vision_planning', 'planning.py')
+                    agent = load_agent_module()
+                    factory = self.gateway_factory or agent.FreeModelGateway
+                    executor_factory = None
+                    if payload['allow_trusted_execution']:
+                        def executor_factory(project_dir):
+                            from restricted_executor import RestrictedExecutor
+                            return RestrictedExecutor(project_dir, cpu_seconds=30, wall_seconds=60,
+                                                      memory_mb=192, network='none')
+                    work_root = Path(self.store.directory) / 'plan' / jobid
+                    runner = planning.PlanExecutor(factory(), work_root, executor_factory=executor_factory)
+                    result = runner.run(payload['goal'], board=payload.get('board'),
+                                        files=payload.get('files'))
                 elif kind == 'quality_run':
                     quality = _load_sibling('vision_quality', 'quality.py')
                     executor_factory = None
@@ -868,8 +906,8 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                 raw = self.rfile.read(length)
                 if len(raw) != length: return self.reply(400, {'error': 'incomplete body'})
                 obj = json.loads(raw)
-                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run'):
-                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run, quality_run and understand_run are supported; code execution is disabled'})
+                if not isinstance(obj, dict) or set(obj) != {'kind', 'payload'} or obj['kind'] not in ('validate_project', 'agent_run', 'studio_run', 'improve_run', 'image_job', 'video_job', 'tool_run', 'quality_run', 'understand_run', 'plan_run'):
+                    return self.reply(400, {'error': 'only validate_project, agent_run, studio_run, improve_run, image_job, video_job, tool_run, quality_run, understand_run and plan_run are supported; code execution is disabled'})
                 idem = self.headers.get('Idempotency-Key')
                 if idem is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', idem):
                     return self.reply(400, {'error': 'invalid idempotency key'})
