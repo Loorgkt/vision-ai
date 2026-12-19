@@ -193,9 +193,18 @@ def validate_autonomous_run(payload):
     if not isinstance(payload, dict):
         raise ValueError('Expected an object')
     allowed = {'goal', 'allow_external_model', 'allow_trusted_execution',
-               'build_kind', 'webcheck_url', 'allow_browser_control'}
+               'build_kind', 'webcheck_url', 'allow_browser_control',
+               'board', 'project_id', 'parallel', 'memory_root', 'files'}
     if not set(payload) <= allowed or 'goal' not in payload:
         raise ValueError('Unexpected autonomous_run fields')
+    if payload.get('files') is not None:
+        _validate_files({'files': payload['files']})
+    if payload.get('project_id') is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', str(payload['project_id'])):
+        raise ValueError('project_id must be 1..64 chars of [A-Za-z0-9._-]')
+    if payload.get('parallel') is not None and (not isinstance(payload['parallel'], int) or not 1 <= payload['parallel'] <= 3):
+        raise ValueError('parallel must be 1..3')
+    if payload.get('memory_root') is not None and not isinstance(payload['memory_root'], str):
+        raise ValueError('memory_root must be a string')
     goal = payload['goal']
     if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 2000:
         raise ValueError('goal must be 3..2000 characters')
@@ -460,6 +469,14 @@ class Store:
                         raise ValueError('Idempotency key already used with different request')
                     return existing['id'], False
             usage = db.execute('SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(payload AS BLOB))),0) FROM jobs').fetchone()
+            if usage[0] >= 100 or usage[1] + len(encoded.encode('utf-8')) > 20_000_000:
+                # Evict old FINISHED jobs (keep the 40 most recent; never touch
+                # queued/running) so long benchmark/battery runs do not brick
+                # the queue. Surfaced by the Level 3 benchmark.
+                db.execute(
+                    "DELETE FROM jobs WHERE state NOT IN ('queued','running') AND id NOT IN "
+                    "(SELECT id FROM jobs WHERE state NOT IN ('queued','running') ORDER BY updated DESC LIMIT 40)")
+                usage = db.execute('SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(payload AS BLOB))),0) FROM jobs').fetchone()
             if usage[0] >= 100 or usage[1] + len(encoded.encode('utf-8')) > 20_000_000:
                 raise ValueError('Job storage limit reached')
             jobid = uuid.uuid4().hex
