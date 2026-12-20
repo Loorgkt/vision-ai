@@ -147,6 +147,9 @@
     var req = r.requirements || {};
     var lines = [];
     lines.push(['Статус результата', statusText]);
+    if (r.failed_phase || r.error) {
+      lines.push(['Сбой цикла', 'фаза: ' + (r.failed_phase || '—') + ', ошибка: ' + String(r.error || '—')]);
+    }
     lines.push(['Что просил пользователь', String(r.goal_original || '').slice(0, 1500)]);
     lines.push(['Реализованные функции', (req.functional || []).map(function (f) { return '• ' + f; }).join('\n') || '—']);
     lines.push(['Созданные файлы', files.map(function (f) { return '• ' + f.path + ' (' + String(f.content || '').split('\n').length + ' строк)'; }).join('\n') || '—']);
