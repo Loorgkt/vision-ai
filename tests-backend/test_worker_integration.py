@@ -26,6 +26,7 @@ import json
 import sys
 import time
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -240,6 +241,11 @@ def test_scenario_1_successful_project(monkeypatch, tmp_path):
     assert verdict['mandatory_failures'] == []
     assert {f['path'] for f in result['files']} == {
         'calc.py', 'test_calc.py', 'app.py', 'test_app.py'}
+    # Quality Gate: every mandatory gate green, launch really verified
+    assert verdict['launch'] == 'passed'
+    assert result['quality_gate']['completed_allowed'] is True
+    assert all(g['status'] in ('passed', 'not_required')
+               for g in result['quality_gate']['stages'])
 
 
 # ---------------- 2. 429 on requirements ----------------
@@ -407,6 +413,7 @@ def test_scenario_8_build_error_reports_honest_status(monkeypatch, tmp_path):
     assert result['verdict']['build'] == 'failed'
     assert result['verdict']['mandatory_failures']
     assert result.get('failed_reason') or result['verdict']['limitations']
+    assert result['failure_category'] == 'build_failed'
     # notifications/statuses follow the real result — never plain 'completed'
     events = [e.get('kind') for e in store.events(jid, limit=50)]
     assert 'done_with_errors' in events
@@ -453,6 +460,7 @@ def test_scenario_10_unavailable_engine_reports_limitation(monkeypatch, tmp_path
     text = ' '.join(verdict['limitations']) + ' ' + str(engine.get('refusal'))
     assert 'odot' in text or 'engine' in text.lower() or 'движок' in text
     assert verdict['mandatory_failures']
+    assert verdict['launch'] == 'limited'      # engine projects: engine verdict
 
 
 # ---------------- 11. cancellation ----------------
@@ -545,3 +553,131 @@ def test_scenario_2b_exhausted_retries_end_failed_with_reason(monkeypatch, tmp_p
     assert '429' in str(job.get('error')) or 'unavailable' in str(job.get('error')).lower()
     events = [e.get('kind') for e in store.events(jid, limit=100)]
     assert 'paused' in events            # retries happened through pause
+
+
+BAD_SYNTAX_PAIR = ('calc.py', 'def add(a b)\n    return a + b\n')
+FIXED_CALC_FILES = files_resp(
+    ('calc.py', CALC_PY), ('test_calc.py', TEST_CALC_PY))
+
+
+def real_executor_factory(project_dir, extra_env=None):
+    from restricted_executor import RestrictedExecutor
+    return RestrictedExecutor(project_dir, cpu_seconds=30, wall_seconds=60,
+                              memory_mb=192, network='none')
+
+
+def test_scenario_13_generation_error_triggers_auto_fix(monkeypatch, tmp_path):
+    """Сценарий 13: ошибка генерации кода (синтаксис) → компонентные проверки
+    → модуль исправления → повторные проверки → проект успешен."""
+    store, jid, job = run_job(monkeypatch, tmp_path, scripts={
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [files_resp(BAD_SYNTAX_PAIR, ('test_calc.py', TEST_CALC_PY)),
+                      APP_FILES,
+                      FIXED_CALC_FILES],          # repair wave
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    result = job['result']
+    assert result['ok'] is True
+    # the syntax problem was caught by component checks and repaired
+    history = result['repair_history']
+    assert history and history[0]['task'] == 't_calc'
+    assert any(str(s).startswith('syntax:') for s in history[0]['failed_before'])
+    assert history[0]['failed_after'] == []
+    # repaired code really works
+    assert result['verdict']['tests']['passed'] >= 2
+    component_gates = [g for g in result['quality_gate']['stages']
+                       if g['stage'] == 'component_checks']
+    assert component_gates and component_gates[0]['status'] == 'passed'
+
+
+def test_scenario_14_failed_repair_ends_honestly(monkeypatch, tmp_path):
+    """Сценарий 14: неудачное автоисправление — попытки ограничены,
+    итог честный (не успех), история попыток сохранена, категория ясна."""
+    broken = files_resp(BAD_SYNTAX_PAIR, ('test_calc.py', TEST_CALC_PY))
+    hypotheses = {'hypotheses': [
+        {'hypothesis': 'syntax error in calc.py', 'suspected_files': ['calc.py'],
+         'confidence': 0.9}]}
+    store, jid, job = run_job(monkeypatch, tmp_path, scripts={
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [broken],                     # always the same broken code
+        'debugger': [hypotheses, broken],          # diagnostics wave: no fix helps
+    })
+    assert job['state'] == 'done_with_errors', job['state']
+    result = job['result']
+    assert result['ok'] is False
+    history = result['repair_history']
+    assert len(history) >= 2                        # bounded attempts, all logged
+    assert any(h['task'] == 't_calc' for h in history)
+    assert result['failure_category'] in ('verification_failed',
+                                          'tests_missing',
+                                          'generation_or_planning_failed')
+    assert result['verdict']['mandatory_failures']
+    assert result['verdict']['launch'] in ('not_run', 'failed', 'not_required')
+
+
+def test_scenario_15_checkpoint_recovery_without_rework(tmp_path, monkeypatch):
+    """Сценарий 15: восстановление из checkpoint после обрыва (524):
+    вторая попытка продолжает с последнего этапа, успешные задачи
+    не генерируются заново."""
+    import pytest
+    import autonomous as auton_mod
+    monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
+    MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2], 'reviewer': [REVIEW_PASS],
+                       'developer': [CALC_FILES, transport_error(524)]}
+    MockLLM.calls = []
+    MockLLM.log = []
+    work = tmp_path / 'work'
+    options = {'goal': 'build a small calculator app', 'allow_external_model': True,
+               'allow_trusted_execution': True, 'build_kind': 'web_static',
+               'memory_root': str(tmp_path / 'mem')}
+    with pytest.raises(Exception) as excinfo:
+        auton_mod.run_autonomous('build a small calculator app', options,
+                                 MockLLM(), work,
+                                 executor_factory=real_executor_factory)
+    assert '524' in str(excinfo.value)
+    # checkpoint survives the crash
+    assert (work / 'cycle-checkpoint.json').exists()
+    assert (work / 'plan' / 'plan-run-checkpoint.json').exists()
+    assert 't_calc' in generation_tasks_called()
+    # resume with the same work dir: only the unfinished task is generated
+    MockLLM.scripts['developer'] = [APP_FILES]
+    result = auton_mod.run_autonomous('build a small calculator app', options,
+                                      MockLLM(), work,
+                                      executor_factory=real_executor_factory)
+    assert result['ok'] is True
+    called = generation_tasks_called()
+    assert called.count('t_calc') == 1      # done work was NOT regenerated
+    assert called.count('t_app') >= 1       # the unfinished task continued
+    assert {f['path'] for f in result['files']} == {
+        'calc.py', 'test_calc.py', 'app.py', 'test_app.py'}
+    # after a successful run the checkpoint is gone (self-cleanup)
+    assert not (work / 'plan' / 'plan-run-checkpoint.json').exists()
+
+
+def test_scenario_16_successful_final_check_completes(tmp_path, monkeypatch):
+    """Сценарий 16: успешная финальная проверка — сборка, тесты, целостность
+    и реальный запуск подтверждены; completed разрешён только при этом."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CALC_FILES, APP_FILES],
+    })
+    assert job['state'] == 'done'
+    result = job['result']
+    assert result['ok'] is True
+    assert result['failure_category'] is None
+    gate = result['quality_gate']
+    assert gate['completed_allowed'] is True
+    by_stage = {g['stage']: g['status'] for g in gate['stages']}
+    assert by_stage['tasks'] == 'passed'
+    assert by_stage['component_checks'] == 'passed'
+    assert by_stage['tests'] == 'passed'
+    assert by_stage['integrity'] == 'passed'
+    assert by_stage['build'] == 'passed'
+    assert by_stage['launch'] == 'passed'
+    phases = [ (e.get('data') or {}).get('phase') for e in store.events(jid, limit=200)
+               if e.get('kind') == 'phase' ]
+    assert 'launch' in phases
+    assert result['repair_history'] == []

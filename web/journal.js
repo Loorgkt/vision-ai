@@ -177,14 +177,18 @@
     lines.push(['Созданные файлы', files.map(function (f) { return '• ' + f.path + ' (' + String(f.content || '').split('\n').length + ' строк)'; }).join('\n') || '—']);
     lines.push(['Тесты', 'пройдено: ' + tests.pass + ', провалено: ' + tests.fail]);
     lines.push(['Обнаружено и исправлено ошибок', fixed + ' исправлено, ' + left + ' осталось' + (left ? ' — см. журнал' : '')]);
+    var launch = (r.verdict && r.verdict.launch) || (r.quality_gate && r.quality_gate.stages && (r.quality_gate.stages.filter(function (g) { return g.stage === 'launch'; })[0] || {}).status) || '—';
     lines.push(['Что реально запущено и проверено',
       (build.artifact ? '• сборка: ' + build.artifact.name + ' (' + build.artifact.bytes + ' байт)\n' : '') +
+      (launch !== '—' ? '• запуск приложения: ' + launch + '\n' : '') +
       (engine.ran !== undefined ? '• движок: ' + (engine.ran ? 'проверки выполнены, ok=' + engine.ok : String(engine.refusal || 'не выполнялся')) + '\n' : '') +
       (r.final_tests ? '• финальные тесты: ' + (r.final_tests.ok ? 'пройдены' : 'провалены') + '\n' : '') +
       '• зелёных проверок: ' + Object.keys(verify).reduce(function (n, k) {
         return n + (verify[k] || []).filter(function (o) { return o.ok === true; }).length; }, 0)]);
+    var limits = [].concat(r.limitations || [], build.refusals || [], engine.refusal ? [engine.refusal] : [], r.blocked ? [String(r.blocked)] : []);
+    lines.push(['Ограничения внешних моделей и среды', limits.map(function (x) { return '• ' + x; }).join('\n') || 'не выявлено']);
     lines.push(['Оставшиеся ограничения',
-      [].concat(build.refusals || [], engine.refusal ? [engine.refusal] : [], r.blocked ? [String(r.blocked)] : []).map(function (x) { return '• ' + x; }).join('\n') ||
+      limits.map(function (x) { return '• ' + x; }).join('\n') ||
       (statusText === 'успешно завершён' ? 'не выявлено' : '— (задача не выполнена, причина — в строке «Сбой цикла»)')]);
     lines.push(['Путь к проекту', 'Артефакт: ' + (build.artifact ? build.artifact.name : '—') + ' (скачивается из результата задачи)\nСборка: ' + (r.build_kind || 'auto') + '. Запуск: распакуйте артефакт или откройте файлы задачи кнопкой ниже.']);
     box.innerHTML = '<h3>Итоговый отчёт</h3>';

@@ -237,6 +237,31 @@ def run_verify(verify, files, executor_factory=None, scope=None):
     return outcomes
 
 
+def component_checks(task_files, all_files):
+    """Automatic per-component checks after generation (spec): file structure,
+    Python syntax and import/export contracts. Deterministic AST work, REUSING
+    coordinator.verify_interfaces — no duplicated checker logic."""
+    import coordinator as coord
+    outcomes = []
+    paths = [f if isinstance(f, str) else f.get('path') for f in task_files]
+    by_path = {f['path']: f['content'] for f in all_files}
+    for path in paths:
+        if not path or path not in by_path or not isinstance(by_path.get(path), str):
+            outcomes.append({'spec': 'structure:%s' % path, 'ok': False, 'status': 'failed',
+                             'detail': 'file missing after generation'})
+    scoped = [f for f in all_files if f['path'] in set(paths)]
+    report = coord.verify_interfaces(scoped)
+    for problem in report['problems']:
+        kind = 'syntax' if problem.get('kind') == 'syntax' else 'imports'
+        outcomes.append({'spec': '%s:%s' % (kind, problem.get('path', '?')),
+                         'ok': False, 'status': 'failed',
+                         'detail': str(problem.get('detail'))[:200]})
+    if not outcomes:
+        outcomes.append({'spec': 'component', 'ok': True, 'status': 'passed',
+                         'detail': 'syntax/imports/structure ok'})
+    return outcomes
+
+
 def _test_scope_for(task_files, all_files):
     """Tests that belong to a task: its own test files plus accumulated tests
     that import the task's modules (cross-file test layout is common)."""
@@ -286,6 +311,7 @@ class PlanExecutor:
         self.work_root.mkdir(parents=True, exist_ok=True)
         self.executor_factory = executor_factory
         self.cancel_check = cancel_check
+        self.repair_history = []   # bounded repair attempts with change log
         self.json_only = 'Return only a valid JSON object, no markdown or comments.'
 
     def _load_run_checkpoint(self, checkpoint_path, goal):
@@ -376,8 +402,8 @@ class PlanExecutor:
                             for o in outcomes if not o.get('ok'))
         plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
                      'current_task': task['id'], 'repair_of': task['id']}
-        note = (self.json_only + ' The tests for task %s fail. Failure output: %s. '
-                'Return ONLY the files you change so the tests pass (fix the implementation first; '
+        note = (self.json_only + ' The verification checks for task %s fail. Failure output: %s. '
+                'Return ONLY the files you change so the checks pass (fix the implementation first; '
                 'adjust tests only if they assert wrong behavior); changed files must be from %s. '
                 'Shape: {"files":[{"path":"relative/path","content":"full text"}]}. '
                 'Every import uses the FULL package path. Never claim tests ran.'
@@ -515,25 +541,41 @@ class PlanExecutor:
         if cancel_check is not None and cancel_check():
             raise aw.WorkflowError('Job cancelled')
         for task in board['tasks']:
-            if task['status'] != 'done' or 'tests' not in task['verify']:
+            if task['status'] != 'done':
                 continue
-            scope = _test_scope_for(task['files'], accumulated) + list(task['files'])
-            outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
+
+            def recheck(task=task):
+                # component verification (syntax/imports/structure) + real tests
+                checks = component_checks(task['files'], accumulated)
+                if 'tests' in task['verify']:
+                    scope = _test_scope_for(task['files'], accumulated) + list(task['files'])
+                    checks = checks + run_verify(['tests'], accumulated,
+                                                 self.executor_factory, scope=scope)
+                return checks
+
+            outcomes = recheck()
             if not all(o['ok'] for o in outcomes):
                 for attempt in range(MAX_REPAIRS_PER_TASK):
+                    failed_before = [o['spec'] for o in outcomes if not o['ok']]
                     fixed, model = self._repair_task_files(goal, board, task, accumulated, outcomes)
                     if getattr(self, 'last_repair_dropped', None):
                         emit({'phase': 'repair-oversized', 'task': task['id'],
                                       'dropped': self.last_repair_dropped})
                     if not fixed:
+                        self.repair_history.append(
+                            {'task': task['id'], 'attempt': attempt + 1, 'files': [],
+                             'failed_before': failed_before, 'result': 'no fix returned'})
                         break
                     overlay = {f['path']: f for f in fixed}
                     accumulated = [overlay.get(f['path'], f) for f in accumulated] + \
                                   [f for f in fixed if f['path'] not in {x['path'] for x in accumulated}]
                     emit({'phase': 'repair', 'task': task['id'], 'model': model,
                                    'attempt': attempt + 1, 'files': sorted(overlay)})
-                    scope = _test_scope_for(task['files'], accumulated) + list(task['files'])
-                    outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
+                    outcomes = recheck()
+                    self.repair_history.append(
+                        {'task': task['id'], 'attempt': attempt + 1, 'files': sorted(overlay),
+                         'failed_before': failed_before,
+                         'failed_after': [o['spec'] for o in outcomes if not o['ok']]})
                     if all(o['ok'] for o in outcomes):
                         break
             save_checkpoint()
@@ -541,9 +583,10 @@ class PlanExecutor:
             if not all(o['ok'] for o in outcomes):
                 task['status'] = 'failed'
                 emit({'phase': 'verify-late', 'task': task['id'], 'ok': False,
-                               'scope': scope})
+                               'failed': [o['spec'] for o in outcomes if not o['ok']]})
             else:
-                emit({'phase': 'verify-late', 'task': task['id'], 'ok': True, 'scope': scope})
+                emit({'phase': 'verify-late', 'task': task['id'], 'ok': True,
+                               'checks': [o['spec'] for o in outcomes]})
 
         # aggregate check: the FULL suite once at the end when nothing failed
         status_counts = {s: sum(1 for t in board['tasks'] if t['status'] == s) for s in STATUSES}
@@ -560,4 +603,5 @@ class PlanExecutor:
                 pass  # the run FINISHED: nothing left to resume
         return {'board': board, 'files': accumulated, 'verify': verify_log, 'events': events,
                 'status_counts': status_counts, 'blocked': blocked, 'final_tests': final_tests,
+                'repair_history': list(self.repair_history),
                 'all_done': status_counts['failed'] == 0 and status_counts['pending'] == 0}

@@ -164,9 +164,31 @@ def _save_cycle_ckpt(work_root, goal, stages, artifacts):
         pass  # best-effort: checkpointing never breaks the run
 
 
+def _failure_category(verdict, failed_phase=None):
+    """Категория неисправимой ошибки (спецификация: определять категорию)."""
+    mandatory = ' '.join(verdict.get('mandatory_failures') or [])
+    if 'сборка' in mandatory:
+        return 'build_failed'
+    if 'тесты провалены' in mandatory or 'финальный прогон' in mandatory:
+        return 'verification_failed'
+    if 'тесты не выполнялись' in mandatory or 'заблокированы' in mandatory:
+        return 'tests_missing'
+    if 'запуск' in mandatory:
+        return 'launch_failed'
+    if 'целостность' in mandatory:
+        return 'integrity_failed'
+    if 'движок' in mandatory:
+        return 'engine_unavailable'
+    if 'Quality Engine' in mandatory:
+        return 'quality_check_failed'
+    if 'задачи не завершены' in mandatory:
+        return 'generation_or_planning_failed'
+    return ('stage_failed:%s' % failed_phase) if failed_phase else 'unknown'
+
+
 def _final_verdict(board, verify, final_tests, integrity, quality_result, engine_result,
                    engine_required, engine_label, build_result, build_error,
-                   status_counts, all_done):
+                   status_counts, all_done, launch_result=None):
     """Honest end-of-run verdict (technical specification).
 
     Success requires EVERY mandatory step: all tasks done, tests really
@@ -235,6 +257,8 @@ def _final_verdict(board, verify, final_tests, integrity, quality_result, engine
     else:
         engine_state = 'failed'
 
+    launch = launch_result or {}
+    launch_state = launch.get('status') or 'not_run'
     mandatory = []
     if not all_done or status_counts.get('failed') or status_counts.get('pending'):
         mandatory.append('не все задачи завершены: %s' % status_counts)
@@ -261,6 +285,9 @@ def _final_verdict(board, verify, final_tests, integrity, quality_result, engine
         mandatory.append('сборка не выполнялась — проверка обязательна')
     if engine_required and engine_state != 'passed':
         mandatory.append('проверки движка (%s) не пройдены: %s' % (engine_state, engine_note))
+    if launch_state not in ('passed', 'not_required'):
+        mandatory.append('запуск приложения не подтверждён (%s): %s'
+                         % (launch_state, str(launch.get('detail'))[:120]))
 
     limitations = []
     if build_state == 'limited':
@@ -281,6 +308,30 @@ def _final_verdict(board, verify, final_tests, integrity, quality_result, engine
         total_findings = 0
     if total_findings:
         limitations.append('Quality Engine: замечаний %d (см. отчёт quality)' % total_findings)
+    component_failed = sorted({o.get('spec') for outs in (verify or {}).values()
+                               for o in outs
+                               if str(o.get('spec', '')).split(':')[0]
+                               in ('syntax', 'imports', 'structure', 'component')
+                               and not o.get('ok')})
+    gates = [
+        {'stage': 'tasks',
+         'status': 'passed' if all_done and not (status_counts.get('failed')
+                                                 or status_counts.get('pending')) else 'failed',
+         'detail': str(status_counts)},
+        {'stage': 'component_checks', 'status': 'failed' if component_failed else 'passed',
+         'detail': ', '.join(str(s) for s in component_failed[:6]) or 'syntax/imports/structure ok'},
+        {'stage': 'tests', 'status': 'passed' if tests['passed'] and not (tests['failed'] or
+               tests['not_run'] or tests['blocked']) else
+         ('not_run' if not tests['passed'] else 'failed'),
+         'detail': str(tests)},
+        {'stage': 'integrity', 'status': integrity_state,
+         'detail': str((integrity or {}).get('issues'))[:120]},
+        {'stage': 'quality', 'status': quality_state, 'detail': 'Quality Engine'},
+        {'stage': 'build', 'status': build_state, 'detail': build_note},
+        {'stage': 'launch', 'status': launch_state,
+         'detail': str(launch.get('detail'))[:120]},
+        {'stage': 'engine', 'status': engine_state, 'detail': engine_note},
+    ]
     verdict = {
         'tasks': {'total': len((board or {}).get('tasks', [])),
                   'done': status_counts.get('done', 0),
@@ -293,6 +344,8 @@ def _final_verdict(board, verify, final_tests, integrity, quality_result, engine
         'quality': quality_state,
         'build': build_state,
         'engine': engine_state,
+        'launch': launch_state,
+        'gates': gates,
         'limitations': limitations,
         'mandatory_failures': mandatory,
     }
@@ -475,10 +528,12 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'traceback_tail': traceback.format_exc()[-600:],
             'state': 'done_with_errors',
             'limitations': ['этап «%s» завершился ошибкой' % phase_cursor],
+            'failure_category': 'stage_failed:%s' % phase_cursor,
+            'repair_history': [],
             'verdict': {'mandatory_failures': ['%s: %s' % (phase_cursor, str(error)[:120])],
                         'limitations': [], 'tests': {}, 'tasks': {}, 'test_coverage': {},
                         'integrity': 'not_run', 'quality': 'not_run', 'build': 'not_run',
-                        'engine': 'not_required'},
+                        'engine': 'not_required', 'launch': 'not_run', 'gates': []},
         }
         if project_id:
             out['memory'] = {'decisions': memory.decisions(project_id),
@@ -580,10 +635,12 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'traceback_tail': traceback.format_exc()[-600:],
             'state': 'done_with_errors',
             'limitations': ['этап «plan-engine» завершился ошибкой'],
+            'failure_category': 'stage_failed:plan-engine',
+            'repair_history': (locals().get('state') or {}).get('repair_history') or [],
             'verdict': {'mandatory_failures': ['plan-engine: %s' % str(error)[:120]],
                         'limitations': [], 'tests': {}, 'tasks': {}, 'test_coverage': {},
                         'integrity': 'not_run', 'quality': 'not_run', 'build': 'not_run',
-                        'engine': 'not_required'},
+                        'engine': 'not_required', 'launch': 'not_run', 'gates': []},
         }
         if project_id:
             out['memory'] = {'decisions': memory.decisions(project_id),
@@ -716,6 +773,21 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             journal.add('webcheck', 'refused: %s' % str(error)[:150], ok=False)
             webcheck = {'ok': False, 'error': str(error)}
 
+    # ---- 12b) launch check (Quality Gate: приложение должно запускаться) ----
+    launch_result = None
+    try:
+        launch_result = quality.launch_check(
+            state['files'], executor_factory,
+            engine_checks=engine_result if (engine or kind == 'godot_pc') else None)
+        journal.add('launch', 'app launch check: %s' % launch_result.get('status'),
+                    ok=launch_result.get('status') == 'passed',
+                    status=launch_result.get('status'),
+                    info=str(launch_result.get('detail'))[:160])
+    except Exception as error:
+        launch_result = {'status': 'failed',
+                         'detail': 'launch check crashed: %s' % str(error)[:120]}
+        journal.add('launch', 'app launch check crashed: %s' % str(error)[:120], ok=False)
+
     # ---- 13) long-term memory ----
     if project_id:
         try:
@@ -741,7 +813,8 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         quality_result=quality_result, engine_result=engine_result,
         engine_required=engine_required, engine_label=engine_label,
         build_result=build_result, build_error=build_error,
-        status_counts=counts, all_done=bool(state.get('all_done')))
+        status_counts=counts, all_done=bool(state.get('all_done')),
+        launch_result=launch_result)
     journal.add('finish', 'cycle complete', ok=ok,
                 mandatory_failures=verdict['mandatory_failures'][:6])
     _cleanup_cycle_ckpt(work_root)
@@ -751,6 +824,9 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         'state': 'done' if ok else 'done_with_errors',
         'failed_reason': ('; '.join(verdict['mandatory_failures'][:3]) or None)
                          if not ok else None,
+        'failure_category': None if ok else _failure_category(verdict),
+        'quality_gate': {'stages': verdict['gates'], 'completed_allowed': ok},
+        'repair_history': state.get('repair_history') or [],
         'verify': state['verify'], 'status_counts': counts,
         'blocked': state.get('blocked'), 'final_tests': state.get('final_tests'),
         'requirements': requirements, 'design': design, 'review': review,

@@ -122,12 +122,43 @@ def internal_graph(files):
     return {p: sorted(v.get('internal', ())) for p, v in graph.items()}
 
 
+def config_and_links_report(files):
+    """Launch configurations and frontend -> asset references (static only).
+    JSON configs must parse; local src/href targets in index.html must exist."""
+    problems = []
+    by_path = {f['path']: f['content'] for f in files}
+    for path, content in by_path.items():
+        base = path.rsplit('/', 1)[-1]
+        if base.endswith('.json'):
+            try:
+                json.loads(content)
+            except ValueError as error:
+                problems.append('config: %s is not valid JSON (%s)' % (path, str(error)[:60]))
+        if base == 'index.html':
+            for ref in re.findall(r'(?:src|href)=["\']([^"\']+)["\']', content):
+                if ref.startswith(('http://', 'https://', '//', 'data:', '#', 'mailto:')):
+                    continue
+                clean = ref.split('?')[0].split('#')[0].lstrip('./')
+                if clean and clean not in by_path:
+                    problems.append('missing-asset: index.html references %s — file absent'
+                                    % ref[:80])
+    return problems
+
+
 def architecture_report(files):
     graph, external = _import_graph(files)
     cycles = _import_cycles(graph)
     paths = {f['path'] for f in files}
-    entry = next((p for p in ('app.py', 'main.py', 'server.py', 'index.html', 'default.project.json')
+    entry = next((p for p in ('app.py', 'main.py', 'server.py', 'index.html', 'default.project.json',
+                              'manage.py', 'package.json', 'pyproject.toml', 'setup.py', '__main__.py')
                   if p in paths), None)
+    if entry is None:
+        # a module with a __main__ guard is a real runnable entry point
+        for f in files:
+            if f['path'].endswith('.py') and re.search(
+                    r'if __name__\s*==\s*[\'"]__main__[\'"]', f['content']):
+                entry = f['path']
+                break
     imported = {m for v in graph.values() for m in v.get('internal', ())}
     entry_module = (entry or '').rsplit('.', 1)[0].replace('/', '.')
     orphans = sorted(m for m in graph
@@ -137,6 +168,7 @@ def architecture_report(files):
         problems.append('import-cycle')
     if entry is None:
         problems.append('no-entry-point')
+    problems += config_and_links_report(files)
     return {'entry': entry, 'modules': sorted(graph), 'import_cycles': cycles,
             'external_deps': external, 'orphan_modules': orphans[:10], 'problems': problems}
 
@@ -237,6 +269,160 @@ def perf_probe(files, executor_factory, requests=20, warmup=3):
             'p50_ms': ordered[len(ordered) // 2], 'p95_ms': ordered[min(len(ordered) - 1, int(len(ordered) * 0.95))],
             'max_ms': ordered[-1], 'errors': statuses.count(None),
             'status_codes': sorted(set(statuses)), **({'note': error} if error else {})}
+
+
+# ---------------- launch check (Quality Gate) ----------------
+
+LAUNCH_PROBE = r"""
+import os, socket, subprocess, sys, time
+
+mode, target = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else '')
+
+# loopback may be DOWN inside a private network namespace — raise it (we are
+# root inside the user namespace); if that fails the caller sees the limit
+try:
+    socket.create_connection(('127.0.0.1', 1), 0.2)
+except Exception:
+    try:
+        subprocess.run(['ip', 'link', 'set', 'lo', 'up'], capture_output=True, timeout=3)
+    except Exception:
+        pass
+
+
+def http_get(url):
+    import urllib.error, urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=4) as resp:
+            return resp.status, ''
+    except urllib.error.HTTPError as err:
+        return err.code, ''          # any HTTP status proves the app answers
+    except Exception as err:
+        return None, repr(err)
+
+
+if mode == 'serve':
+    import functools, http.server, threading
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=os.getcwd())
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    status, err = None, ''
+    for _ in range(25):
+        status, err = http_get('http://127.0.0.1:%d/%s' % (srv.server_address[1], target or 'index.html'))
+        if status:
+            break
+        time.sleep(0.2)
+    print('LAUNCH_HTTP', status)
+    if not status:
+        print('LAUNCH_ERR', err[-300:])
+    sys.exit(0 if status else 1)
+
+if mode == 'service':
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    child = subprocess.Popen([sys.executable, target, '--port', str(port)],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    status, err = None, ''
+    for _ in range(40):
+        if child.poll() is not None:
+            break
+        status, err = http_get('http://127.0.0.1:%d/' % port)
+        if status:
+            break
+        time.sleep(0.3)
+    crash = b''
+    if child.poll() is not None:
+        crash = child.stderr.read(4000)
+    else:
+        child.kill()
+    print('LAUNCH_HTTP', status)
+    if not status:
+        print('LAUNCH_ERR', (crash.decode('utf-8', 'replace') or err)[-300:])
+    sys.exit(0 if status else 1)
+
+if mode == 'run':
+    child = subprocess.Popen([sys.executable, target], stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+    try:
+        _out, err = child.communicate(timeout=10)
+        code = child.returncode
+    except subprocess.TimeoutExpired:
+        child.kill()
+        _out, err = child.communicate()
+        code = 'still-running'
+    err = err.decode('utf-8', 'replace')
+    ok = (code == 0) or (code == 'still-running' and 'Traceback' not in err)
+    print('LAUNCH_RUN', code, 'TRACE' if 'Traceback' in err else 'CLEAN')
+    if not ok:
+        print('LAUNCH_ERR', err[-300:])
+    sys.exit(0 if ok else 1)
+
+if mode == 'import':
+    run = subprocess.run([sys.executable, '-c', 'import %s' % target],
+                         capture_output=True, timeout=20)
+    err = run.stderr.decode('utf-8', 'replace')
+    print('LAUNCH_IMPORT', run.returncode, 'TRACE' if 'Traceback' in err else 'CLEAN')
+    if run.returncode != 0:
+        print('LAUNCH_ERR', err[-300:])
+    sys.exit(0 if run.returncode == 0 else 1)
+
+print('LAUNCH_ERR', 'unknown probe mode')
+sys.exit(2)
+"""
+
+
+def launch_check(files, executor_factory, engine_checks=None):
+    """Quality Gate: REAL launch of the application inside the sandbox.
+
+    - HTTP services: the service is started and answers a real request;
+    - static web: the project directory is served and index.html is fetched;
+    - python entry points: a clean start (main run or import smoke);
+    - engine projects: the engine checks verdict is the launch verdict;
+    - environment limits (no executor, isolated network) are reported as
+      'limited'/'blocked' — never as a passed check."""
+    if engine_checks is not None:
+        if engine_checks.get('ran'):
+            return {'status': 'passed' if engine_checks.get('ok') else 'failed',
+                    'detail': 'engine-level checks executed for the engine project'}
+        return {'status': 'limited',
+                'detail': 'engine unavailable in this environment: %s'
+                          % str(engine_checks.get('refusal') or '')[:120]}
+    if executor_factory is None:
+        return {'status': 'blocked', 'detail': 'trusted execution not granted — launch not verified'}
+    arch = architecture_report(files)
+    entry = arch.get('entry')
+    if entry is None:
+        return {'status': 'not_required', 'detail': 'no application entry point to launch'}
+    service = _detect_service(files)
+    if service:
+        mode, target = 'service', service
+    elif entry == 'index.html':
+        mode, target = 'serve', 'index.html'
+    elif entry.endswith('.py'):
+        content = next(f['content'] for f in files if f['path'] == entry)
+        if re.search(r'if __name__\s*==\s*[\'"]__main__[\'"]', content):
+            mode, target = 'run', entry
+        else:
+            mode, target = 'import', entry[:-3].replace('/', '.')
+    else:
+        return {'status': 'not_required',
+                'detail': 'entry %s has no launchable runtime in this environment' % entry}
+    project_dir = Path(tempfile.mkdtemp(prefix='quality_launch_'))
+    for f in files:
+        dest = project_dir / f['path']
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(f['content'])
+    (project_dir / '_launch_probe.py').write_text(LAUNCH_PROBE)
+    executor = executor_factory(project_dir)
+    result = executor.run([sys.executable, '_launch_probe.py', mode, target])
+    out = ((result.stdout or '') + '\n' + (result.stderr or '')).strip()
+    detail = '%s probe: %s' % (mode, out[-240:] or ('exit %s' % result.exit_code))
+    if result.exit_code == 0 and not result.timed_out:
+        return {'status': 'passed', 'detail': detail, 'mode': mode}
+    if ('unreachable' in out.lower() or 'network is unreachable' in out.lower()):
+        return {'status': 'limited', 'detail': detail,
+                'reason': 'sandbox network isolation prevents the launch probe'}
+    return {'status': 'failed', 'detail': detail, 'mode': mode}
 
 
 # ---------------- aggregation ----------------
