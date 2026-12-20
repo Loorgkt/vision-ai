@@ -155,7 +155,9 @@ def run_verify(verify, files, executor_factory=None, scope=None):
     for spec in verify:
         if spec.startswith('file:'):
             path = spec[5:]
-            ok = path in by_path and bool(by_path[path].strip())
+            # presence check: a legitimately empty file (e.g. __init__.py) is
+            # still produced; content quality is judged by real tests, not here
+            ok = path in by_path and isinstance(by_path[path], str)
             outcomes.append({'spec': spec, 'ok': ok,
                              'status': 'passed' if ok else 'failed'})
         elif spec.startswith('tool:'):
