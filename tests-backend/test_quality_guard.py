@@ -26,9 +26,11 @@ pf = load('preflight_qg', 'backend/preflight.py')
 
 
 class StormGateway:
-    """Dead provider: every call fails with a rate-limit error."""
+    """PERMANENTLY dead provider: every call fails non-transiently. (Temporary
+    429/524 outages now propagate to the Worker pause/retry machinery by
+    specification; a permanent failure still ends as a structured result.)"""
     def complete(self, *a, **k):
-        raise RuntimeError('Model unavailable: HTTP 429')
+        raise RuntimeError('Model unavailable: provider decommissioned')
 
 
 class FakeGw:
@@ -101,8 +103,9 @@ def test_bug_783f5fe3_regression_uppercase_project_no_crash(tmp_path):
     assert out['ok'] is False
     assert out['failed_phase'] == 'requirements'
     assert out['journal'], 'failures must be journaled'
-    assert '429' in out['error']
+    assert 'Model unavailable' in out['error']
     assert out.get('error_type') == 'RuntimeError'
+    assert out.get('state') == 'done_with_errors'
 
 
 def test_memory_storage_failure_degrades_with_journal_note(monkeypatch, tmp_path):

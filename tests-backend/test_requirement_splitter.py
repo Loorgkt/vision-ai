@@ -146,6 +146,8 @@ def test_long_goal_is_split_and_every_part_reaches_planning():
     gw = tc.Fake({'architect': [REQ_A, REQ_B, DESIGN] + [BOARD] * 6,
                   'reviewer': [REVIEW],
                   'developer': [T1, T2, T1, T2] + [T1, T2] * 2})
+    import shutil
+    shutil.rmtree('/tmp/rs_run', ignore_errors=True)  # fresh work dir: no stale checkpoints
     result = autonomous.run_autonomous(
         goal, {'allow_external_model': True, 'allow_trusted_execution': True,
                'memory_root': '/tmp/rs_memory'}, gw, Path('/tmp/rs_run') / 'w',
@@ -184,6 +186,8 @@ def test_journal_streams_live_events_including_plan_engine():
     gw = tc.Fake({'architect': [REQ_A, DESIGN] + [BOARD] * 6,
                   'reviewer': [REVIEW],
                   'developer': [T1, T2] + [T1, T2] * 2})
+    import shutil
+    shutil.rmtree('/tmp/rs_run', ignore_errors=True)  # fresh work dir: no stale checkpoints
     result = autonomous.run_autonomous(
         goal, {'allow_external_model': True, 'allow_trusted_execution': True,
                'memory_root': '/tmp/rs_memory2'}, gw, Path('/tmp/rs_run') / 'j',
@@ -214,6 +218,8 @@ def test_checkpoint_save_failure_is_journaled_not_fatal(monkeypatch):
     gw = tc.Fake({'architect': [REQ_A, DESIGN] + [BOARD] * 6,
                   'reviewer': [REVIEW],
                   'developer': [T1, T2] + [T1, T2] * 2})
+    import shutil
+    shutil.rmtree('/tmp/qg_run', ignore_errors=True)  # fresh work dir: no stale checkpoints
     result = autonomous.run_autonomous(
         'Build a tiny calculator: a calc module with unit tests and an index.html page',
         {'allow_external_model': True, 'allow_trusted_execution': True,

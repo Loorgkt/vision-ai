@@ -31,6 +31,18 @@ class PlanningError(aw.WorkflowError):
     pass
 
 
+_TRANSIENT_MARKERS = ('429', '524', '502', '503', '504', '520', '521', '522', '523',
+                      'rate limit', 'Rate limited', 'timed out', 'connection reset')
+
+
+def _is_transient_model_error(error):
+    """Temporary model/HTTP availability problems. These must reach the
+    Worker pause/retry machinery — never be converted into an ordinary task
+    result (spec: 429/524 -> retries, exhausted retries -> paused/failed)."""
+    text = str(error)
+    return any(marker in text for marker in _TRANSIENT_MARKERS)
+
+
 MAX_TASKS = 50
 MAX_REPAIRS_PER_TASK = 2
 STATUSES = ('pending', 'done', 'failed')
@@ -66,9 +78,17 @@ def normalize_board(data):
         files = item.get('files') or []
         if not isinstance(files, list):
             raise PlanningError('Invalid task files')
-        # A single malformed path from a stressed provider must not fail the
-        # whole board: drop invalid entries, keep the valid ones (validation run).
-        files = [p for p in files if isinstance(p, str) and _valid_path(p)]
+        # Specification: invalid file paths are NEVER dropped silently. The
+        # error is recorded and returned to the architect for correction (the
+        # call_validated corrective retry feeds this message back to the model).
+        bad = [str(p)[:60] for p in files if not isinstance(p, str) or not _valid_path(p)]
+        if bad:
+            raise PlanningError('task %s: invalid file path(s) %s — fix the manifest '
+                                '(absolute paths, spaces, backslashes or ".." are not '
+                                'allowed)' % (tid, bad[:4]))
+        if not files:
+            raise PlanningError('task %s: the file manifest is empty — every task must '
+                                'declare the files it produces' % tid)
         verify = item.get('verify') or []
         if not isinstance(verify, list) or any(not isinstance(v, str) for v in verify):
             raise PlanningError('Invalid verify list')
@@ -77,6 +97,14 @@ def normalize_board(data):
             raise PlanningError('Invalid task status')
         tasks.append({'id': tid, 'title': title.strip(), 'deps': list(deps),
                       'files': list(files), 'verify': list(verify), 'status': status})
+    claimed = {}
+    for task in tasks:
+        for path in task['files']:
+            if path in claimed:
+                raise PlanningError('file conflict: %r is claimed by tasks %s and %s — '
+                                    'each file must belong to exactly one task'
+                                    % (path, claimed[path], task['id']))
+            claimed[path] = task['id']
     for task in tasks:
         for dep in task['deps']:
             if dep not in ids:
@@ -128,7 +156,8 @@ def run_verify(verify, files, executor_factory=None, scope=None):
         if spec.startswith('file:'):
             path = spec[5:]
             ok = path in by_path and bool(by_path[path].strip())
-            outcomes.append({'spec': spec, 'ok': ok})
+            outcomes.append({'spec': spec, 'ok': ok,
+                             'status': 'passed' if ok else 'failed'})
         elif spec.startswith('tool:'):
             parts = spec.split(':', 2)
             if len(parts) != 3 or parts[2] not in by_path:
@@ -136,11 +165,15 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                 continue
             result = tr.REGISTRY.call(parts[1], {'text': by_path[parts[2]], 'path': parts[2]})
             bad = [e for e in result.get('errors', []) if e]
-            outcomes.append({'spec': spec, 'ok': result.get('ok', False) and not bad,
+            tool_ok = result.get('ok', False) and not bad
+            outcomes.append({'spec': spec, 'ok': tool_ok,
+                             'status': 'passed' if tool_ok else 'failed',
                              'detail': (result.get('errors') or result.get('findings') or [])[:3]})
         elif spec == 'tests' or spec.startswith('tests:'):
             if executor_factory is None:
-                outcomes.append({'spec': spec, 'ok': False, 'detail': 'trusted execution not granted'})
+                outcomes.append({'spec': spec, 'ok': False, 'status': 'blocked',
+                                 'detail': 'trusted execution not granted — tests blocked, '
+                                           'not passed'})
                 continue
             import tempfile
             project_dir = Path(tempfile.mkdtemp(prefix='plan_verify_'))
@@ -159,7 +192,19 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                 modules = [p[:-3].replace('/', '.') for p in by_path
                            if Path(p).name.startswith('test_')]
                 if not modules:
-                    outcomes.append({'spec': spec, 'ok': True, 'detail': 'no tests to run'})
+                    # Specification: missing tests are NEVER success. They are
+                    # 'not_run' — failing when testable code exists, and an
+                    # honest not-applicable note for assets/config only.
+                    testable = [p for p in by_path
+                                if p.endswith('.py') and not Path(p).name.startswith('test_')
+                                and Path(p).name != '__init__.py']
+                    if testable:
+                        outcomes.append({'spec': spec, 'ok': False, 'status': 'not_run',
+                                         'detail': 'no tests to run — uncovered testable '
+                                                   'modules: %s' % testable[:6]})
+                    else:
+                        outcomes.append({'spec': spec, 'ok': True, 'status': 'not_run',
+                                         'detail': 'no testable code (assets/config only)'})
                     continue
                 argv = [sys.executable, '-m', 'unittest'] + modules
             else:
@@ -171,18 +216,22 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                                 if p.endswith('.py') and not Path(p).name.startswith('test_')
                                 and Path(p).name != '__init__.py']
                     if not testable:
-                        outcomes.append({'spec': spec, 'ok': True,
+                        outcomes.append({'spec': spec, 'ok': True, 'status': 'not_run',
                                          'detail': 'no testable code in scope (assets/config only)'})
                     else:
-                        outcomes.append({'spec': spec, 'ok': False,
-                                         'detail': 'no test modules exercise this task code %s' % testable})
+                        outcomes.append({'spec': spec, 'ok': False, 'status': 'not_run',
+                                         'detail': 'no test modules exercise this task code '
+                                                   '%s — tests not run' % testable})
                     continue
                 argv = [sys.executable, '-m', 'unittest'] + modules
             result = executor.run(argv)
-            outcomes.append({'spec': spec, 'ok': result.exit_code == 0 and not result.timed_out,
+            ran_ok = result.exit_code == 0 and not result.timed_out
+            outcomes.append({'spec': spec, 'ok': ran_ok,
+                             'status': 'passed' if ran_ok else 'failed',
                              'detail': (result.stderr or result.stdout or '')[-400:]})
         else:
-            outcomes.append({'spec': spec, 'ok': False, 'detail': 'unknown verify spec'})
+            outcomes.append({'spec': spec, 'ok': False, 'status': 'failed',
+                             'detail': 'unknown verify spec'})
     return outcomes
 
 
@@ -229,12 +278,36 @@ def _test_scope_for(task_files, all_files):
 class PlanExecutor:
     """Executes a task board with real generation and real verification."""
 
-    def __init__(self, gateway, work_root, executor_factory=None):
+    def __init__(self, gateway, work_root, executor_factory=None, cancel_check=None):
         self.gateway = gateway
         self.work_root = Path(work_root)
         self.work_root.mkdir(parents=True, exist_ok=True)
         self.executor_factory = executor_factory
+        self.cancel_check = cancel_check
         self.json_only = 'Return only a valid JSON object, no markdown or comments.'
+
+    def _load_run_checkpoint(self, checkpoint_path, goal):
+        try:
+            data = json.loads(Path(checkpoint_path).read_text(encoding='utf-8'))
+            if data.get('version') == 1 and data.get('goal') == goal \
+                    and isinstance(data.get('board'), dict) \
+                    and isinstance(data.get('files'), list):
+                return normalize_board(data['board']), [dict(f) for f in data['files']]
+        except Exception:
+            pass
+        return None
+
+    def _save_run_checkpoint(self, checkpoint_path, goal, board, accumulated):
+        try:
+            path = Path(checkpoint_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix('.tmp')
+            tmp.write_text(json.dumps({'version': 1, 'goal': goal, 'board': board,
+                                       'files': accumulated}, ensure_ascii=False),
+                           encoding='utf-8')
+            tmp.replace(path)
+        except Exception:
+            pass  # checkpointing is best-effort and never breaks the run
 
     def _validated(self, role, system, user, validator):
         # bounded retries with exponential backoff: the free provider has 429 storms
@@ -311,10 +384,14 @@ class PlanExecutor:
             lambda raw: aw.validate_files(raw.get('files') if isinstance(raw, dict) else raw))
         allowed = set(task['files'])
         files = [f for f in data if f['path'] in allowed]
+        # never silent: the caller logs what the model returned out of manifest
+        self.last_repair_dropped = sorted({f['path'] for f in data if f['path'] not in allowed})
         return files, model
 
-    def run(self, goal, board=None, files=None, replan=True, event_sink=None):
+    def run(self, goal, board=None, files=None, replan=True, event_sink=None,
+            checkpoint_path=None, cancel_check=None):
         events = []
+        cancel_check = cancel_check or getattr(self, 'cancel_check', None)
 
         def emit(entry):
             """Record an execution event and stream it live (Project Journal)."""
@@ -324,6 +401,17 @@ class PlanExecutor:
                     event_sink(dict(entry))
                 except Exception:
                     pass  # the feed is best-effort; execution never breaks for it
+        # resume support FIRST: the checkpoint keeps the board (with done
+        # statuses) and generated files, so neither the architect nor finished
+        # tasks are ever re-run after a pause/crash/restart
+        restored = self._load_run_checkpoint(checkpoint_path, goal) if checkpoint_path else None
+        if restored is not None:
+            board, accumulated = restored
+            for t in board['tasks']:  # a resume retries failed work, keeps done
+                if t['status'] == 'failed':
+                    t['status'] = 'pending'
+            emit({'phase': 'checkpoint-restored', 'tasks': len(board['tasks']),
+                  'done': sum(1 for t in board['tasks'] if t['status'] == 'done')})
         if board is None:
             board, model = self.plan_board(goal)
             emit({'phase': 'plan', 'model': model, 'tasks': len(board['tasks'])})
@@ -332,12 +420,18 @@ class PlanExecutor:
             for t in board['tasks']:  # a fresh session retries failed work
                 if t['status'] == 'failed':
                     t['status'] = 'pending'
-        accumulated = [dict(f) for f in files or []]
+        accumulated = [dict(f) for f in (accumulated if restored is not None else (files or []))]
         have = {f['path'] for f in accumulated}
         verify_log = {}
         failed_ids = set()
 
+        def save_checkpoint():
+            if checkpoint_path is not None:
+                self._save_run_checkpoint(checkpoint_path, goal, board, accumulated)
+
         for _ in range(MAX_TASKS * 2):
+            if cancel_check is not None and cancel_check():
+                raise aw.WorkflowError('Job cancelled')
             pending = ready_tasks(board)
             if not pending:
                 break
@@ -349,6 +443,10 @@ class PlanExecutor:
                         goal, board, {'id': task['id'], 'title': task['title'], 'files': missing},
                         accumulated)
                 except aw.WorkflowError as error:
+                    if _is_transient_model_error(error):
+                        # temporary model outage (429/524/5xx): hand over to the
+                        # pause+retry machinery instead of failing the task
+                        raise
                     # a generation failure fails THIS task but never aborts the run
                     task['status'] = 'failed'
                     failed_ids.add(task['id'])
@@ -368,20 +466,29 @@ class PlanExecutor:
                     continue
                 accumulated.extend(task_files)
                 have |= {f['path'] for f in task_files}
+                save_checkpoint()
                 emit({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model,
                                'knowledge_attached': bool(getattr(self, 'last_knowledge', ''))})
             outcomes = run_verify([s for s in task['verify'] if s != 'tests'],
                                  accumulated, self.executor_factory, scope=task['files'])
+            # manifest completeness: files the task promised but never produced
+            missing_manifest = [p for p in task['files'] if p not in have]
+            if missing_manifest:
+                outcomes.append({'spec': 'manifest', 'ok': False, 'status': 'failed',
+                                 'detail': 'file manifest incomplete — not generated: %s'
+                                           % missing_manifest[:6]})
             deferred_tests = 'tests' in task['verify']
             verify_log[task['id']] = outcomes + ([{'spec': 'tests', 'ok': None, 'detail': 'deferred'}]
                                                  if deferred_tests else [])
             if all(o['ok'] for o in outcomes):
                 task['status'] = 'done'
+                save_checkpoint()
                 emit({'phase': 'verify', 'task': task['id'], 'ok': True,
                                'deferred_tests': deferred_tests})
             else:
                 task['status'] = 'failed'
                 failed_ids.add(task['id'])
+                save_checkpoint()
                 emit({'phase': 'verify', 'task': task['id'], 'ok': False,
                                'failed': [o['spec'] for o in outcomes if not o['ok']]})
                 if replan:
@@ -401,6 +508,8 @@ class PlanExecutor:
 
         # deferred 'tests' verification runs once all generation is finished so
         # cross-file test layouts (tests in later tasks) are judged honestly
+        if cancel_check is not None and cancel_check():
+            raise aw.WorkflowError('Job cancelled')
         for task in board['tasks']:
             if task['status'] != 'done' or 'tests' not in task['verify']:
                 continue
@@ -409,6 +518,9 @@ class PlanExecutor:
             if not all(o['ok'] for o in outcomes):
                 for attempt in range(MAX_REPAIRS_PER_TASK):
                     fixed, model = self._repair_task_files(goal, board, task, accumulated, outcomes)
+                    if getattr(self, 'last_repair_dropped', None):
+                        emit({'phase': 'repair-oversized', 'task': task['id'],
+                                      'dropped': self.last_repair_dropped})
                     if not fixed:
                         break
                     overlay = {f['path']: f for f in fixed}
@@ -420,6 +532,7 @@ class PlanExecutor:
                     outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
                     if all(o['ok'] for o in outcomes):
                         break
+            save_checkpoint()
             verify_log[task['id']] = [o for o in verify_log.get(task['id'], []) if o.get('ok') is not None] + outcomes
             if not all(o['ok'] for o in outcomes):
                 task['status'] = 'failed'
@@ -434,6 +547,13 @@ class PlanExecutor:
         final_tests = None
         if status_counts['failed'] == 0 and status_counts['pending'] == 0 and accumulated:
             final_tests = run_verify(['tests'], accumulated, self.executor_factory)
+        if cancel_check is not None and cancel_check():
+            raise aw.WorkflowError('Job cancelled')
+        if checkpoint_path:
+            try:
+                Path(checkpoint_path).unlink()
+            except OSError:
+                pass  # the run FINISHED: nothing left to resume
         return {'board': board, 'files': accumulated, 'verify': verify_log, 'events': events,
                 'status_counts': status_counts, 'blocked': blocked, 'final_tests': final_tests,
                 'all_done': status_counts['failed'] == 0 and status_counts['pending'] == 0}

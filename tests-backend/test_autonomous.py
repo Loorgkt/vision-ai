@@ -80,6 +80,8 @@ def executor_factory(project_dir):
 def run(goal='Build a tiny calculator: a calc module with unit tests and an index.html page',
         gw=None, options=None, browser_factory=None):
     gw = gw or tc.Fake(scripts())
+    import shutil
+    shutil.rmtree('/tmp/auto_l3', ignore_errors=True)  # fresh work dir: no stale checkpoints
     opts = {'allow_external_model': True, 'allow_trusted_execution': True}
     opts.update(options or {})
     if 'memory_root' not in opts:

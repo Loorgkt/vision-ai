@@ -96,7 +96,11 @@
     if (!currentJob || !window.Backend) return;
     Backend.jobs.get(currentJob).then(function (rec) {
       var st = rec.state || rec.status;
-      if (st === 'done' || st === 'completed') {
+      if (st === 'done_with_errors') {
+        status('Задача завершена с ошибками — проект не создан успешно. Откройте «Журнал проекта».');
+        render(rec.result || {});
+        stop();
+      } else if (st === 'done' || st === 'completed') {
         status('Цикл завершён.' + ((rec.result && rec.result.ok === false)
           ? ' Есть ограничения — откройте «Журнал проекта».' : ''));
         render(rec.result || {});
@@ -248,7 +252,8 @@
   var known = {};
 
   function chip(status) {
-    var marks = { queued: '·', running: '▶', paused: '⏸', completed: '✓', failed: '✗', cancelled: '⊘' };
+    var marks = { queued: '·', running: '▶', paused: '⏸', completed: '✓',
+                  done_with_errors: '⚠', failed: '✗', cancelled: '⊘' };
     return (marks[status] || '·') + ' ' + status;
   }
 
@@ -283,7 +288,7 @@
         var prev = known[j.id];
         known[j.id] = j.status || j.state;
         if (prev && prev !== (j.status || j.state) &&
-            (j.status === 'completed' || j.status === 'failed')) {
+            (j.status === 'completed' || j.status === 'done_with_errors' || j.status === 'failed')) {
           foregroundNotify('Задача ' + j.status, j.kind + ' · ' + j.id.slice(0, 8));
         }
       });

@@ -113,6 +113,192 @@ class Journal:
                          'detail': str(detail)[:300]})
 
 
+_TRANSIENT_MARKERS = ('429', '524', '502', '503', '504', '520', '521', '522', '523',
+                      'rate limit', 'Rate limited', 'timed out', 'connection reset')
+
+
+def _is_transient_error(error):
+    """Temporary model/HTTP availability problems (429/524/5xx, timeouts).
+
+    Per specification these are NEVER converted into an ordinary task result:
+    they propagate to the Worker pause/retry mechanism; after the attempts are
+    exhausted the job ends paused/failed with the honest reason."""
+    text = str(error)
+    return any(marker in text for marker in _TRANSIENT_MARKERS)
+
+
+CYCLE_CHECKPOINT = 'cycle-checkpoint.json'
+
+
+def _load_cycle_ckpt(work_root, goal):
+    try:
+        data = json.loads((Path(work_root) / CYCLE_CHECKPOINT).read_text(encoding='utf-8'))
+        if data.get('version') == 1 and data.get('goal') == goal:
+            return data
+    except Exception:
+        pass
+    return {}
+
+
+def _cleanup_cycle_ckpt(work_root):
+    """A returned run is OVER (success or structured failure): remove the stage
+    checkpoint. Checkpoints survive only unfinished runs (raise -> pause/crash),
+    which is exactly when a resume must not redo confirmed work."""
+    try:
+        (Path(work_root) / CYCLE_CHECKPOINT).unlink()
+    except OSError:
+        pass
+
+
+def _save_cycle_ckpt(work_root, goal, stages, artifacts):
+    """Atomic stage checkpoint: a crash resumes from the last CONFIRMED stage."""
+    try:
+        path = Path(work_root) / CYCLE_CHECKPOINT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(json.dumps({'version': 1, 'goal': goal, 'stages': list(stages),
+                                   'artifacts': artifacts}, ensure_ascii=False),
+                       encoding='utf-8')
+        tmp.replace(path)
+    except Exception:
+        pass  # best-effort: checkpointing never breaks the run
+
+
+def _final_verdict(board, verify, final_tests, integrity, quality_result, engine_result,
+                   engine_required, engine_label, build_result, build_error,
+                   status_counts, all_done):
+    """Honest end-of-run verdict (technical specification).
+
+    Success requires EVERY mandatory step: all tasks done, tests really
+    executed and passed (missing tests are never success), component test
+    coverage, interface integrity, Quality Engine executed, a successful
+    build, and engine checks where the project type requires them.
+    Environment limitations are reported as limitations AND block success —
+    a check that did not run is never counted as passed."""
+    tests = {'passed': 0, 'failed': 0, 'not_run': 0, 'blocked': 0}
+    failed_tests, unrun_tests, blocked_tests = [], [], []
+    for tid, outcomes in (verify or {}).items():
+        for o in outcomes:
+            if not str(o.get('spec', '')).startswith('tests'):
+                continue
+            status = o.get('status')
+            if status not in tests:
+                status = ('passed' if o.get('ok') else
+                          ('not_run' if o.get('ok') is None else 'failed'))
+            tests[status] = tests.get(status, 0) + 1
+            if status == 'failed':
+                failed_tests.append(tid)
+            elif status == 'not_run' and o.get('ok') is False:
+                unrun_tests.append(tid)
+            elif status == 'blocked':
+                blocked_tests.append(tid)
+    missing_coverage = []
+    for task in (board or {}).get('tasks', []):
+        if 'tests' not in (task.get('verify') or []):
+            continue
+        code = [f for f in task.get('files', [])
+                if f.endswith('.py') and not f.split('/')[-1].startswith('test_')]
+        if not code:
+            continue
+        ran = any(str(o.get('spec', '')).startswith('tests')
+                  and o.get('status') in ('passed', 'failed')
+                  for o in (verify or {}).get(task['id'], []))
+        if not ran:
+            missing_coverage.append(task['id'])
+    integrity_state = 'passed' if (integrity or {}).get('ok') else 'failed'
+    if quality_result is None:
+        quality_state = 'not_run'
+    elif quality_result.get('ok') is False:
+        quality_state = 'failed'
+    else:
+        quality_state = 'passed'
+    if build_error:
+        build_state, build_note = 'failed', build_error[:160]
+    elif build_result is None:
+        build_state, build_note = 'not_run', 'сборка не выполнялась'
+    elif build_result.get('ok') is True:
+        build_state, build_note = 'passed', ''
+    elif build_result.get('refusals'):
+        build_state = 'limited'
+        build_note = '; '.join(str(r) for r in build_result['refusals'])[:160]
+    else:
+        build_state, build_note = 'failed', 'сборка вернула ok=false'
+    engine_note = str((engine_result or {}).get('refusal') or '')[:160]
+    if not engine_required:
+        engine_state = 'not_required'
+    elif engine_result is None:
+        engine_state, engine_note = 'not_run', 'проверки движка не выполнялись'
+    elif engine_result.get('ran') is False:
+        engine_state = 'limited'
+    elif engine_result.get('ok'):
+        engine_state = 'passed'
+    else:
+        engine_state = 'failed'
+
+    mandatory = []
+    if not all_done or status_counts.get('failed') or status_counts.get('pending'):
+        mandatory.append('не все задачи завершены: %s' % status_counts)
+    if tests['failed'] or failed_tests:
+        mandatory.append('тесты провалены (failed): %s' % sorted(set(failed_tests))[:6])
+    if tests['blocked'] or blocked_tests:
+        mandatory.append('тесты заблокированы (blocked): безопасный исполнитель не выдан')
+    if unrun_tests or missing_coverage:
+        mandatory.append('тесты не выполнялись (not_run) для: %s'
+                         % sorted(set(unrun_tests) | set(missing_coverage))[:6])
+    final_failed = [o for o in (final_tests or [])
+                    if isinstance(o, dict) and not o.get('ok')] if final_tests else []
+    if final_tests is not None and final_failed:
+        mandatory.append('финальный прогон тестов не пройден: %s'
+                         % str(final_failed[0].get('detail'))[:120])
+    if integrity_state != 'passed':
+        mandatory.append('нарушена целостность архитектуры/интерфейсов: %s'
+                         % str((integrity or {}).get('issues'))[:160])
+    if quality_state != 'passed':
+        mandatory.append('Quality Engine: обязательная проверка не выполнена (%s)' % quality_state)
+    if build_state == 'failed':
+        mandatory.append('сборка завершилась ошибкой: %s' % build_note)
+    elif build_state == 'not_run':
+        mandatory.append('сборка не выполнялась — проверка обязательна')
+    if engine_required and engine_state != 'passed':
+        mandatory.append('проверки движка (%s) не пройдены: %s' % (engine_state, engine_note))
+
+    limitations = []
+    if build_state == 'limited':
+        limitations.append('сборка — ограничение среды: %s' % build_note)
+    if engine_state == 'limited':
+        limitations.append('движок «%s» недоступен в этой среде: %s' % (engine_label, engine_note))
+    for refusal in (build_result or {}).get('refusals') or []:
+        limitations.append('сборка (отказ): %s' % str(refusal)[:160])
+    findings = (quality_result or {}).get('findings')
+    if isinstance(findings, dict):
+        total_findings = sum(len(v) if isinstance(v, (list, dict)) else int(v or 0)
+                             for v in findings.values())
+    elif isinstance(findings, (list, tuple, set)):
+        total_findings = len(findings)
+    elif isinstance(findings, (int, float)):
+        total_findings = int(findings)
+    else:
+        total_findings = 0
+    if total_findings:
+        limitations.append('Quality Engine: замечаний %d (см. отчёт quality)' % total_findings)
+    verdict = {
+        'tasks': {'total': len((board or {}).get('tasks', [])),
+                  'done': status_counts.get('done', 0),
+                  'failed': status_counts.get('failed', 0),
+                  'pending': status_counts.get('pending', 0)},
+        'tests': tests,
+        'test_coverage': {'missing': sorted(set(missing_coverage)),
+                          'unrun': sorted(set(unrun_tests))},
+        'integrity': integrity_state,
+        'quality': quality_state,
+        'build': build_state,
+        'engine': engine_state,
+        'limitations': limitations,
+        'mandatory_failures': mandatory,
+    }
+    return (not mandatory), verdict
+
+
 def _auto_build_kind(files):
     try:
         project = project_map.build_map(files)
@@ -143,7 +329,7 @@ def _engine_for(kind, files):
 
 
 def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
-                   browser_factory=None, event_sink=None):
+                   browser_factory=None, event_sink=None, cancel_check=None):
     """One full LEVEL-3 autonomous development cycle."""
     if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 20000:
         raise AutonomousError('goal must be 3..20000 characters')
@@ -214,38 +400,66 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     # unhandled exception (surfaced by the final validation run).
     requirements = {}
     phase_cursor = 'requirements'
+    # stage checkpoints: a crash/pause resumes from the last CONFIRMED stage and
+    # never reruns model work that already finished (spec: no duplicated work)
+    ckpt = _load_cycle_ckpt(work_root, goal)
+    done_stages = list(ckpt.get('stages') or [])
+    arts = dict(ckpt.get('artifacts') or {})
+
+    def mark_stage(name, **extra):
+        if name not in done_stages:
+            done_stages.append(name)
+        arts.update(extra)
+        _save_cycle_ckpt(work_root, goal, done_stages, arts)
+
     try:
-        if split['split']:
-            per_part = []
-            for part in split['parts']:
-                per_part.append(intelligence.analyze_requirements(part['text'], gateway))
-            requirements = req_split.merge_requirements(per_part)
-            requirements['source_parts'] = [pt['title'] for pt in split['parts']]
+        if 'requirements' in done_stages and isinstance(arts.get('requirements'), dict):
+            requirements = arts['requirements']
+            journal.add('requirements', 'этап восстановлен из контрольной точки '
+                        '(успешные этапы не перезапускаются)',
+                        functional=len(requirements.get('functional') or []))
         else:
-            requirements = intelligence.analyze_requirements(goal, gateway)
-        journal.add('requirements', 'requirements analyzed',
-                    functional=len(requirements['functional']),
-                    risks=len(requirements['risks']), model=requirements.get('model'))
+            if split['split']:
+                per_part = []
+                for part in split['parts']:
+                    per_part.append(intelligence.analyze_requirements(part['text'], gateway))
+                requirements = req_split.merge_requirements(per_part)
+                requirements['source_parts'] = [pt['title'] for pt in split['parts']]
+            else:
+                requirements = intelligence.analyze_requirements(goal, gateway)
+            journal.add('requirements', 'requirements analyzed',
+                        functional=len(requirements['functional']),
+                        risks=len(requirements['risks']), model=requirements.get('model'))
+            mark_stage('requirements', requirements=requirements)
         phase_cursor = 'architecture'
         journal.mark_start('architecture', 'проектирование архитектуры')
         goal_view = req_split.digest(split) if split['split'] else goal
-        design = intelligence.design_architecture(goal_view, requirements, gateway,
-                                                  existing=existing_map)
-        journal.add('architecture', 'design produced',
-                    components=[c['name'] for c in design['components']],
-                    choices=[c['chosen'] for c in design['technology_choices']],
-                    model=design.get('model'))
-        phase_cursor = 'design-review'
-        review = intelligence.self_check_design(goal_view, requirements, design, gateway)
-        journal.add('design-review', 'review verdict: %s' % review['verdict'],
-                    issues=review['issues'][:5], model=review.get('model'))
-        if review['verdict'] == 'revise' and review['issues']:
-            phase_cursor = 'design'
-            design = intelligence.refine_design(goal_view, requirements, design, review, gateway)
-            journal.add('architecture', 'design refined after review',
+        if 'architecture' in done_stages and isinstance(arts.get('design'), dict):
+            design, review = arts['design'], arts.get('review') or {'verdict': 'pass'}
+            journal.add('architecture', 'этап восстановлен из контрольной точки '
+                        '(успешные этапы не перезапускаются)',
+                        components=[c['name'] for c in design['components']])
+        else:
+            design = intelligence.design_architecture(goal_view, requirements, gateway,
+                                                      existing=existing_map)
+            journal.add('architecture', 'design produced',
                         components=[c['name'] for c in design['components']],
+                        choices=[c['chosen'] for c in design['technology_choices']],
                         model=design.get('model'))
+            phase_cursor = 'design-review'
+            review = intelligence.self_check_design(goal_view, requirements, design, gateway)
+            journal.add('design-review', 'review verdict: %s' % review['verdict'],
+                        issues=review['issues'][:5], model=review.get('model'))
+            if review['verdict'] == 'revise' and review['issues']:
+                phase_cursor = 'design'
+                design = intelligence.refine_design(goal_view, requirements, design, review, gateway)
+                journal.add('architecture', 'design refined after review',
+                            components=[c['name'] for c in design['components']],
+                            model=design.get('model'))
+            mark_stage('architecture', design=design, review=review)
     except Exception as error:
+        if _is_transient_error(error):
+            raise  # temporary model outage (429/524) -> pause/retry machinery
         journal.add(phase_cursor, '%s failed: %s' % (phase_cursor, str(error)[:160]), ok=False)
         out = {
             'ok': False, 'files': [], 'status_counts': {'unverified': 1}, 'verify': {},
@@ -259,11 +473,18 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'failed_phase': phase_cursor, 'error': str(error)[:200],
             'error_type': type(error).__name__,
             'traceback_tail': traceback.format_exc()[-600:],
+            'state': 'done_with_errors',
+            'limitations': ['этап «%s» завершился ошибкой' % phase_cursor],
+            'verdict': {'mandatory_failures': ['%s: %s' % (phase_cursor, str(error)[:120])],
+                        'limitations': [], 'tests': {}, 'tasks': {}, 'test_coverage': {},
+                        'integrity': 'not_run', 'quality': 'not_run', 'build': 'not_run',
+                        'engine': 'not_required'},
         }
         if project_id:
             out['memory'] = {'decisions': memory.decisions(project_id),
                              'checkpoints': memory.checkpoints(project_id),
                              'history': memory.runs(project_id)}
+        _cleanup_cycle_ckpt(work_root)
         return out
 
     journal.mark_start('coordinator', 'составление плана и распределение задач')
@@ -291,9 +512,21 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
 
     # ---- 6) execution via the Planning Engine ----
     journal.mark_start('plan-engine', 'создание файлов, код и тесты')
-    planner = planning.PlanExecutor(gateway, work_root / 'plan', executor_factory=executor_factory)
+    planner = planning.PlanExecutor(gateway, work_root / 'plan',
+                                    executor_factory=executor_factory,
+                                    cancel_check=cancel_check)
     try:
-        if split['split']:
+        if 'plan-engine' in done_stages and isinstance(arts.get('board'), dict):
+            state = {'board': arts['board'], 'files': arts.get('files') or [],
+                     'verify': arts.get('verify') or {},
+                     'status_counts': arts.get('status_counts') or {},
+                     'all_done': arts.get('all_done'),
+                     'blocked': arts.get('blocked'), 'final_tests': arts.get('final_tests'),
+                     'events': []}
+            journal.add('plan-engine', 'этап восстановлен из контрольной точки '
+                        '(успешные этапы не перезапускаются)',
+                        status_counts=state.get('status_counts'))
+        elif split['split']:
             # long goal: feed the planning system part by part, carrying the
             # generated files forward so later parts build on earlier ones
             states, accumulated = [], []
@@ -306,8 +539,11 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                     part_context += '\n\n' + resume
                 try:
                     part_state = planner.run(part_context, replan=True, files=accumulated,
-                                            event_sink=event_sink)
+                                            event_sink=event_sink,
+                                            checkpoint_path=str(work_root / ('plan-run-part%d.json' % index)))
                 except Exception as part_error:
+                    if _is_transient_error(part_error):
+                        raise  # temporary model outage -> pause/retry machinery
                     journal.add('plan-engine', 'part %d failed: %s' % (index + 1, str(part_error)[:120]),
                                 ok=False)
                     part_state = {'board': {'goal': part_context, 'tasks': []}, 'verify': {},
@@ -320,8 +556,15 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             state = req_split.merge_states(states)
             state['board']['goal'] = goal
         else:
-            state = planner.run(goal_context, replan=True, event_sink=event_sink)
+            state = planner.run(goal_context, replan=True, event_sink=event_sink,
+                                checkpoint_path=str(work_root / 'plan' / 'plan-run-checkpoint.json'))
+        mark_stage('plan-engine', board=state.get('board'), files=state.get('files'),
+                   verify=state.get('verify'), status_counts=state.get('status_counts'),
+                   all_done=state.get('all_done'), blocked=state.get('blocked'),
+                   final_tests=state.get('final_tests'))
     except Exception as error:
+        if _is_transient_error(error) or (cancel_check is not None and cancel_check()):
+            raise  # 429/524/5xx or cancellation -> pause/retry or stop machinery
         journal.add('plan-engine', 'execution failed: %s' % str(error)[:160], ok=False)
         out = {
             'ok': False, 'files': [], 'status_counts': {'unverified': 1}, 'verify': {},
@@ -335,11 +578,18 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'failed_phase': 'plan-engine', 'error': str(error)[:200],
             'error_type': type(error).__name__,
             'traceback_tail': traceback.format_exc()[-600:],
+            'state': 'done_with_errors',
+            'limitations': ['этап «plan-engine» завершился ошибкой'],
+            'verdict': {'mandatory_failures': ['plan-engine: %s' % str(error)[:120]],
+                        'limitations': [], 'tests': {}, 'tasks': {}, 'test_coverage': {},
+                        'integrity': 'not_run', 'quality': 'not_run', 'build': 'not_run',
+                        'engine': 'not_required'},
         }
         if project_id:
             out['memory'] = {'decisions': memory.decisions(project_id),
                              'checkpoints': memory.checkpoints(project_id),
                              'history': memory.runs(project_id)}
+        _cleanup_cycle_ckpt(work_root)
         return out
     for event in state.get('events', []):
         journal.add('plan-engine', '%s %s' % (event.get('phase'), event.get('task') or ''),
@@ -355,6 +605,8 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         except Exception as error:
             journal.add('memory', 'checkpoint failed: %s' % str(error)[:120], ok=False)
 
+    if cancel_check is not None and cancel_check():
+        raise RuntimeError('Job cancelled')
     journal.mark_start('diagnostics', 'поиск и исправление ошибок')
     # ---- 7) diagnostics second wave for failed tasks ----
     diagnostics_report = []
@@ -438,13 +690,14 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                     ok=engine_result['ok'], refusal=engine_result.get('refusal'))
 
     # ---- 11) build ----
-    build_result = None
+    build_result, build_error = None, None
     try:
         build_result = builders.build_bundle(kind, state['files'], name='autonomous')
         journal.add('build', 'packaging kind=%s' % kind, ok=build_result.get('ok'),
                     artifact=(build_result.get('artifact') or {}).get('name'),
                     refusals=build_result.get('refusals'))
     except builders.BuildError as error:
+        build_error = str(error)
         journal.add('build', 'packaging refused: %s' % str(error)[:150], ok=False)
 
     # ---- 12) optional web check ----
@@ -479,12 +732,25 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             journal.add('memory', 'save failed: %s' % str(error)[:120], ok=False)
 
     counts = state.get('status_counts') or {}
-    ok = bool(state.get('all_done')) and (build_result or {}).get('ok') is not False \
-        and (engine_result is None or engine_result.get('ran') is not False or
-             engine_result.get('ok') is True or (build_result or {}).get('ok'))
-    journal.add('finish', 'cycle complete', ok=ok)
+    # honest verdict: every mandatory step must have really run and passed
+    engine_required = bool(engine) or kind == 'godot_pc'
+    engine_label = engine or ('godot4' if kind == 'godot_pc' else kind)
+    ok, verdict = _final_verdict(
+        board=state['board'], verify=state.get('verify') or {},
+        final_tests=state.get('final_tests'), integrity=integrity,
+        quality_result=quality_result, engine_result=engine_result,
+        engine_required=engine_required, engine_label=engine_label,
+        build_result=build_result, build_error=build_error,
+        status_counts=counts, all_done=bool(state.get('all_done')))
+    journal.add('finish', 'cycle complete', ok=ok,
+                mandatory_failures=verdict['mandatory_failures'][:6])
+    _cleanup_cycle_ckpt(work_root)
     return {
         'ok': ok, 'board': state['board'], 'files': state['files'],
+        'verdict': verdict, 'limitations': verdict['limitations'],
+        'state': 'done' if ok else 'done_with_errors',
+        'failed_reason': ('; '.join(verdict['mandatory_failures'][:3]) or None)
+                         if not ok else None,
         'verify': state['verify'], 'status_counts': counts,
         'blocked': state.get('blocked'), 'final_tests': state.get('final_tests'),
         'requirements': requirements, 'design': design, 'review': review,

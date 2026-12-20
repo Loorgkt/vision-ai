@@ -18,8 +18,9 @@ import time
 
 # Display states required by the product contract. Internal 'done' maps to
 # 'completed'; everything else passes through unchanged.
-DISPLAY_STATES = ('queued', 'running', 'paused', 'completed', 'failed', 'cancelled')
-TERMINAL_DISPLAY = ('completed', 'failed', 'cancelled')
+DISPLAY_STATES = ('queued', 'running', 'paused', 'completed', 'done_with_errors',
+                  'failed', 'cancelled')
+TERMINAL_DISPLAY = ('completed', 'done_with_errors', 'failed', 'cancelled')
 
 _RATE_MARKERS = ('429', '524', 'Model unavailable', 'Rate limited', 'rate limit')
 
@@ -85,7 +86,7 @@ def progress_from_events(events):
             phase = 'running'
         elif event.get('kind') == 'paused':
             phase = 'paused'
-        elif event.get('kind') in ('completed', 'failed', 'cancelled'):
+        elif event.get('kind') in ('completed', 'done_with_errors', 'failed', 'cancelled'):
             phase = event['kind']
         elif event.get('kind') == 'progress':
             phase = str((event.get('data') or {}).get('phase', phase))[:60]
@@ -197,7 +198,11 @@ def send_push(subscription, title, body, vapid_private, vapid_claims):
 
 def notify_job_done(db, data_dir, job_id, status, kind):
     """Record a completion notification and attempt optional push delivery."""
-    title = 'Задача %s' % ('завершена' if status == 'completed' else status)
+    titles = {'completed': 'Задача завершена',
+              'done_with_errors': 'Задача завершена с ошибками — проект не создан успешно',
+              'failed': 'Задача не выполнена',
+              'cancelled': 'Задача отменена'}
+    title = titles.get(status, 'Задача %s' % status)
     body = '%s · job %s' % (kind, job_id[:8])
     add_notification(db, job_id, title, body)
     public, private = ensure_vapid(data_dir)

@@ -23,10 +23,11 @@ def submit(store, i=0, kind='validate_project', idem=None):
 
 def test_display_state_mapping():
     assert bjobs.display_state('done') == 'completed'
-    for state in ('queued', 'running', 'paused', 'failed', 'cancelled'):
+    for state in ('queued', 'running', 'paused', 'done_with_errors', 'failed', 'cancelled'):
         assert bjobs.display_state(state) == state
-    assert set(bjobs.DISPLAY_STATES) == {'queued', 'running', 'paused',
-                                         'completed', 'failed', 'cancelled'}
+    # done_with_errors: the task ENDED but ok:false must never show completed
+    assert set(bjobs.DISPLAY_STATES) == {'queued', 'running', 'paused', 'completed',
+                                         'done_with_errors', 'failed', 'cancelled'}
 
 
 def test_events_are_recorded_and_progress_derives():

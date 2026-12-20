@@ -43,7 +43,7 @@ except ImportError:  # tests load this file by path; keep the sibling importable
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import preflight
 
-TERMINAL = {'done', 'failed', 'cancelled'}
+TERMINAL = {'done', 'done_with_errors', 'failed', 'cancelled'}
 
 
 def validate_project(payload):
@@ -566,6 +566,11 @@ class Store:
             if not row or row['state'] != 'running':
                 return
             state = 'cancelled' if row['cancel_requested'] else ('failed' if error else 'done')
+            if (state == 'done' and result is not None and result.get('ok') is False
+                    and row['kind'] == 'autonomous_run'):
+                # specification: an ok:false project result must NEVER end up
+                # done/completed — the task ended, the project did NOT succeed.
+                state = 'done_with_errors'
             data = json.dumps(result, ensure_ascii=False) \
                 if result is not None and state != 'cancelled' else None
             db.execute('UPDATE jobs SET state=?, result=?, error=?, updated=? WHERE id=?', (state, data, str(error)[:300] if error and state == 'failed' else None, time.time(), jobid))
@@ -756,7 +761,9 @@ class Worker:
                         payload['goal'], payload, gw_factory(),
                         Path(self.store.directory) / 'autonomous' / jobid,
                         executor_factory=executor_factory,
-                        event_sink=journal_sink)
+                        event_sink=journal_sink,
+                        cancel_check=lambda: bool(
+                            (self.store.get(jobid) or {}).get('cancel_requested')))
                 elif kind == 'web_control_run':
                     webc = _load_sibling('vision_web_control', 'web_control.py')
                     result = webc.run_session(payload['actions'],

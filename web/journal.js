@@ -50,7 +50,9 @@
       var life = {
         started: 'Задача запущена на сервере.', resumed: 'Задача возобновлена после паузы.',
         paused: 'Пауза: ' + ((e.data && e.data.reason) || 'временная ошибка') + '.',
-        completed: 'Задача завершена.', failed: 'Задача завершилась с ошибкой.',
+        completed: 'Задача завершена.',
+        done_with_errors: 'Задача завершена с ошибками — проект не создан успешно.',
+        failed: 'Задача завершилась с ошибкой.',
         cancelled: 'Задача отменена.'
       };
       return life[e.kind] || (e.kind + ': ' + JSON.stringify(e.data || ''));
@@ -127,7 +129,8 @@
 
   function renderReport(rec) {
     var box = $('pjReport');
-    if (!rec || (rec.status !== 'completed' && rec.status !== 'failed' && rec.status !== 'cancelled')) {
+    if (!rec || (rec.status !== 'completed' && rec.status !== 'done_with_errors' &&
+                 rec.status !== 'failed' && rec.status !== 'cancelled')) {
       box.hidden = true;
       return;
     }
@@ -143,7 +146,10 @@
     var engine = r.engine_checks || {};
     var statusText = (rec.status === 'completed' && r.ok)
       ? 'успешно завершён'
-      : (rec.status === 'completed' && files.length ? 'завершён с ограничениями' : 'не завершён');
+      : ((rec.status === 'done_with_errors' ||
+          (rec.status === 'completed' && files.length))
+         ? (files.length ? 'завершён с ограничениями' : 'не завершён')
+         : 'не завершён');
     var req = r.requirements || {};
     var lines = [];
     lines.push(['Статус результата', statusText]);
@@ -222,7 +228,7 @@
     var chip = $('pjStatus');
     chip.textContent = rec.status;
     chip.className = 'status-chip ' + rec.status;
-    renderStages(events, ['completed', 'failed', 'cancelled'].indexOf(rec.status) >= 0);
+    renderStages(events, ['completed', 'done_with_errors', 'failed', 'cancelled'].indexOf(rec.status) >= 0);
     renderFeed(events);
     renderReport(rec);
     renderFiles(rec);

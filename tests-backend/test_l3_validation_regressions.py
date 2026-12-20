@@ -81,36 +81,69 @@ def test_validate_autonomous_run_rejects_bad_l3_fields():
         raise AssertionError('accepted invalid payload: %r' % bad)
 
 
-def test_dead_provider_yields_structured_result_not_a_crash(tmp_path):
-    """Final validation: a 429 storm must produce a structured, auditable
-    run result (journal + honest ok=False), never an unhandled exception."""
+def test_permanent_model_failure_yields_structured_result_not_a_crash(tmp_path):
+    """Final validation: a PERMANENT provider failure must produce a
+    structured, auditable run result (journal + honest ok=False + failing
+    stage), never an unhandled exception."""
     import importlib
+    auton = importlib.import_module('autonomous')
+
+    class DeadGateway:
+        def complete(self, *a, **k):
+            raise RuntimeError('Model unavailable: provider decommissioned')
+
+    out = auton.run_autonomous('Build a notes app',
+                               {'goal': 'Build a notes app', 'allow_external_model': True},
+                               DeadGateway(), tmp_path)
+    assert out['ok'] is False
+    assert out['failed_phase'] == 'requirements'  # the failing stage is recorded
+    assert out.get('error_type') == 'RuntimeError'
+    assert out.get('state') == 'done_with_errors'   # never done/completed
+    assert out['status_counts'] == {'unverified': 1}
+
+
+def test_transient_429_propagates_to_the_pause_retry_machinery(tmp_path):
+    """Specification contract (supersedes the old "429 -> structured result"
+    contract): temporary model/HTTP errors must reach the Worker pause/retry
+    mechanism — run_autonomous re-raises them and never converts them into an
+    ordinary task result."""
+    import importlib
+    import pytest
     auton = importlib.import_module('autonomous')
 
     class StormGateway:
         def complete(self, *a, **k):
             raise RuntimeError('Model unavailable: HTTP 429')
 
-    out = auton.run_autonomous('Build a notes app',
-                               {'goal': 'Build a notes app', 'allow_external_model': True},
-                               StormGateway(), tmp_path)
-    assert out['ok'] is False
-    assert out['failed_phase'] == 'requirements'  # the failing stage is recorded
-    assert out.get('error_type') == 'RuntimeError'
-    assert out['status_counts'] == {'unverified': 1}
-    assert out['journal'], 'failures must be journaled'
-    assert '429' in out['error']
+    with pytest.raises(Exception) as excinfo:
+        auton.run_autonomous('Build a notes app',
+                             {'goal': 'Build a notes app', 'allow_external_model': True},
+                             StormGateway(), tmp_path)
+    assert '429' in str(excinfo.value)
 
 
-def test_board_survives_malformed_file_paths():
-    """A stressed provider emitting one bad path must not fail the whole board."""
+def test_board_rejects_malformed_file_paths_with_feedback_for_the_architect():
+    """Specification contract (supersedes "drop invalid paths silently"):
+    invalid file paths are never dropped — the error names them and goes back
+    to the architect for correction (call_validated corrective retry)."""
     import importlib
+    import pytest
     planning = importlib.import_module('planning')
+    with pytest.raises(planning.PlanningError) as excinfo:
+        planning.normalize_board({'tasks': [
+            {'id': 't1', 'title': 'one', 'deps': [], 'files': ['good.py', '/abs/bad.py', 42],
+             'verify': ['tests'], 'status': 'pending'},
+            {'id': 't2', 'title': 'two', 'deps': ['t1'], 'files': ['../escape.py', 'ok2.py'],
+             'verify': ['tests'], 'status': 'pending'},
+        ]})
+    message = str(excinfo.value)
+    assert 'invalid file path' in message
+    assert '/abs/bad.py' in message or '42' in message   # the error names the paths
+    # a valid board still normalizes cleanly
     board = planning.normalize_board({'tasks': [
-        {'id': 't1', 'title': 'one', 'deps': [], 'files': ['good.py', '/abs/bad.py', 42],
+        {'id': 't1', 'title': 'one', 'deps': [], 'files': ['good.py'],
          'verify': ['tests'], 'status': 'pending'},
-        {'id': 't2', 'title': 'two', 'deps': ['t1'], 'files': ['../escape.py', 'ok2.py'],
+        {'id': 't2', 'title': 'two', 'deps': ['t1'], 'files': ['ok2.py'],
          'verify': ['tests'], 'status': 'pending'},
     ]})
     assert board['tasks'][0]['files'] == ['good.py']
-    assert board['tasks'][1]['files'] == ['ok2.py']
