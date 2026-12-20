@@ -138,4 +138,111 @@
   $('engRefresh').addEventListener('click', function () {
     if (currentJob) { poll(); } else { status('Нет активной задачи.'); }
   });
+
+  /* ---------------- Background Job Engine panel ----------------
+     Restores the task list on every load, polls while the page is open and
+     lets the user cancel tasks. Execution itself always happens server-side. */
+  var known = {};
+
+  function chip(status) {
+    var marks = { queued: '·', running: '▶', paused: '⏸', completed: '✓', failed: '✗', cancelled: '⊘' };
+    return (marks[status] || '·') + ' ' + status;
+  }
+
+  function renderJobs(jobs) {
+    var list = $('engJobs');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!jobs.length) { list.appendChild(li('Задач пока нет.')); return; }
+    jobs.slice(0, 12).forEach(function (j) {
+      var line = li(chip(j.status || j.state) + ' — ' + j.kind + ' · ' + j.id.slice(0, 8));
+      if (j.status === 'running' || j.status === 'queued' || j.status === 'paused') {
+        var btn = document.createElement('button');
+        btn.className = 'secondary';
+        btn.textContent = 'отменить';
+        btn.style.marginLeft = '8px';
+        btn.addEventListener('click', function () {
+          btn.disabled = true;
+          Backend.jobs.cancel(j.id).then(refreshJobs).catch(function (e) { status('Отмена: ' + e.message); });
+        });
+        line.appendChild(btn);
+      }
+      list.appendChild(line);
+    });
+  }
+
+  function refreshJobs() {
+    if (!window.Backend || !Backend.jobs) return;
+    Backend.jobs.list().then(function (out) {
+      var jobs = out.jobs || [];
+      renderJobs(jobs);
+      jobs.forEach(function (j) {
+        var prev = known[j.id];
+        known[j.id] = j.status || j.state;
+        if (prev && prev !== (j.status || j.state) &&
+            (j.status === 'completed' || j.status === 'failed')) {
+          foregroundNotify('Задача ' + j.status, j.kind + ' · ' + j.id.slice(0, 8));
+        }
+      });
+    }).catch(function () { /* offline: keep last view */ });
+  }
+
+  function foregroundNotify(title, body) {
+    try {
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification(title, { body: body, icon: './icons/icon-192.png' });
+      }
+    } catch (e) { /* notifications are optional */ }
+  }
+
+  $('engCancelAll').addEventListener('click', function () {
+    Backend.jobs.list().then(function (out) {
+      var active = (out.jobs || []).filter(function (j) {
+        return j.status === 'running' || j.status === 'queued' || j.status === 'paused';
+      });
+      return Promise.all(active.map(function (j) { return Backend.jobs.cancel(j.id); }));
+    }).then(refreshJobs).catch(function (e) { status('Ошибка: ' + e.message); });
+  });
+
+  $('engNotesBtn').addEventListener('click', function () {
+    Backend.notifications().then(function (out) {
+      var items = out.notifications || [];
+      $('engPushStatus').textContent = items.length
+        ? items.slice(0, 3).map(function (n) { return n.title + ' — ' + n.body; }).join(' | ')
+        : 'Уведомлений пока нет.';
+      return Backend.notificationsRead(items.map(function (n) { return n.id; }));
+    }).catch(function (e) { $('engPushStatus').textContent = 'Ошибка: ' + e.message; });
+  });
+
+  function urlB64ToUint8Array(base64) {
+    var pad = '='.repeat((4 - base64.length % 4) % 4);
+    var raw = atob((base64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(raw, function (c) { return c.charCodeAt(0); });
+  }
+
+  $('engPushBtn').addEventListener('click', function () {
+    var out = $('engPushStatus');
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      out.textContent = 'Ваш браузер не поддерживает web-push. На iPhone уведомления работают только в PWA, добавленной на «Домой» (iOS 16.4+). Задачи выполняются и без уведомлений.';
+      return;
+    }
+    out.textContent = 'Запрашиваю разрешение…';
+    Notification.requestPermission().then(function (perm) {
+      if (perm !== 'granted') { out.textContent = 'Разрешение не выдано — уведомления отключены, задачи работают как обычно.'; return; }
+      return navigator.serviceWorker.ready.then(function (reg) {
+        return Backend.vapidKey().then(function (k) {
+          if (!k.key) { out.textContent = 'Сервер не настроил push — уведомления будут показываться только при открытой странице.'; return; }
+          return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8Array(k.key) });
+        }).then(function (sub) {
+          if (!sub) return;
+          return Backend.pushSubscribe(sub.toJSON()).then(function () {
+            out.textContent = 'Уведомления о завершении задач включены.';
+          });
+        });
+      });
+    }).catch(function (e) { out.textContent = 'Не удалось включить: ' + e.message; });
+  });
+
+  refreshJobs();
+  setInterval(refreshJobs, 6000);
 })();

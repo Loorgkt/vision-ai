@@ -51,8 +51,13 @@
 <label>Проверка сайта браузером <small>только публичный URL; необязательно</small><input id="engWebcheck" type="url" placeholder="https://example.com"></label>
 <label class="switch"><span>Разрешить отправку цели внешней бесплатной модели</span><input id="engConsentModel" type="checkbox"></label>
 <label class="switch"><span>Разрешить ограниченное выполнение тестов на сервере (CPU/память/время)</span><input id="engConsentExec" type="checkbox"></label>
-<div class="image-actions"><button id="engStart" class="primary" type="button">Запустить цикл</button><button id="engRefresh" class="secondary" type="button">Обновить</button></div>
+<div class="image-actions"><button id="engStart" class="primary" type="button">Запустить цикл</button><button id="engRefresh" class="secondary" type="button">Обновить</button><button id="engCancelAll" class="secondary" type="button">Отменить активные</button></div>
 <p id="engStatus" class="hint" role="status" aria-live="polite"></p></div>
+<div class="card"><div class="card-title">Фоновые задачи</div>
+<p class="hint">Задачи выполняются на сервере: можно закрыть страницу или выключить экран — состояние сохранится и восстановится при следующем открытии.</p>
+<ul id="engJobs" class="plan-steps" aria-live="polite"></ul>
+<div class="image-actions"><button id="engPushBtn" class="secondary" type="button">Включить уведомления</button><button id="engNotesBtn" class="secondary" type="button">Уведомления: список</button></div>
+<p id="engPushStatus" class="hint" role="status"></p></div>
 <div class="card"><div class="eyebrow">ХОД ВЫПОЛНЕНИЯ</div><h3>План и задачи</h3><ol id="engTasks" class="plan-steps"></ol>
 <h3>Журнал всех агентов</h3><ol id="engJournal" class="build-log" aria-live="polite"></ol>
 <h3>Файлы</h3><ul id="engFiles" class="file-list"></ul>

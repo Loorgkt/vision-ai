@@ -12,6 +12,11 @@ RUN pip install --no-cache-dir pillow==13.0.0 && \
 RUN pip install --no-cache-dir playwright==1.63.0 && \
     playwright install --with-deps chromium-headless-shell
 
+# Web Push for the Background Job Engine completion notifications (free,
+# open-source). The notification module degrades to in-app records when these
+# are absent; nothing secret reaches the frontend.
+RUN pip install --no-cache-dir 'pywebpush>=1.14' 'py-vapid>=1.9'
+
 # Non-root runtime user for file ownership; process runs as root (see below).
 RUN useradd --create-home --uid 10001 vision
 WORKDIR /app

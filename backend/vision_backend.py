@@ -31,6 +31,12 @@ from urllib.parse import parse_qs, urlsplit
 MAX_BODY = 2_000_000
 MAX_FILES = 200
 MAX_CONTENT = 1_000_000
+try:
+    import background_jobs as bjobs
+except ImportError:  # tests load this file by path; keep the sibling importable
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import background_jobs as bjobs
+
 TERMINAL = {'done', 'failed', 'cancelled'}
 
 
@@ -411,6 +417,8 @@ class Store:
                 error=CASE WHEN cancel_requested=0 AND attempts>=3 THEN 'Recovery limit exceeded' ELSE NULL END,
                 updated=? WHERE state='running'""", (time.time(),))
         os.chmod(self.db_path, 0o600)
+        with self.connect() as db:
+            bjobs.init_schema(db)
 
     def connect(self):
         db = sqlite3.connect(self.db_path, timeout=10)
@@ -517,30 +525,76 @@ class Store:
             row = db.execute('SELECT state FROM jobs WHERE id=?', (jobid,)).fetchone()
             if not row:
                 return None
-            if row['state'] == 'queued':
-                db.execute("UPDATE jobs SET state='cancelled',cancel_requested=1,updated=? WHERE id=?", (time.time(), jobid))
+            if row['state'] in ('queued', 'paused'):
+                db.execute("UPDATE jobs SET state='cancelled',cancel_requested=1,updated=? WHERE id=?",
+                           (time.time(), jobid))
+                bjobs.record_event(db, jobid, 'cancelled')
             elif row['state'] == 'running':
                 db.execute('UPDATE jobs SET cancel_requested=1,updated=? WHERE id=?', (time.time(), jobid))
+                bjobs.record_event(db, jobid, 'cancel_requested')
         return self.get(jobid)
 
     def claim(self):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT id,kind,payload FROM jobs WHERE state='queued' ORDER BY created,id LIMIT 1").fetchone()
+            row = db.execute("SELECT id,kind,payload,state FROM jobs WHERE state='queued' "
+                             "OR (state='paused' AND resume_after<=?) ORDER BY created,id LIMIT 1",
+                            (time.time(),)).fetchone()
             if row:
-                db.execute("UPDATE jobs SET state='running',attempts=attempts+1,updated=? WHERE id=?", (time.time(), row['id']))
+                resumed = row['state'] == 'paused'
+                db.execute("UPDATE jobs SET state='running',attempts=attempts+1,updated=? WHERE id=?",
+                           (time.time(), row['id']))
+                bjobs.record_event(db, row['id'], 'resumed' if resumed else 'started',
+                                   {'kind': row['kind']})
                 return row['id'], row['kind'], json.loads(row['payload'])
         return None
 
     def finish(self, jobid, result=None, error=None):
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute('SELECT state,cancel_requested FROM jobs WHERE id=?', (jobid,)).fetchone()
+            row = db.execute('SELECT state,cancel_requested,kind FROM jobs WHERE id=?', (jobid,)).fetchone()
             if not row or row['state'] != 'running':
                 return
             state = 'cancelled' if row['cancel_requested'] else ('failed' if error else 'done')
             data = json.dumps(result, ensure_ascii=False) if result is not None and state == 'done' else None
             db.execute('UPDATE jobs SET state=?, result=?, error=?, updated=? WHERE id=?', (state, data, str(error)[:300] if error and state == 'failed' else None, time.time(), jobid))
+            bjobs.record_event(db, jobid, 'completed' if state == 'done' else state,
+                               {'error': str(error)[:200]} if error and state != 'done' else None)
+            try:
+                bjobs.notify_job_done(db, str(self.directory),
+                                      jobid, 'completed' if state == 'done' else state, row['kind'])
+            except Exception:
+                pass
+
+    def pause(self, jobid, reason, delay_seconds):
+        """Rate-limit pause: keep the job and its progress, retry later."""
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT state FROM jobs WHERE id=?', (jobid,)).fetchone()
+            if not row or row['state'] != 'running':
+                return None
+            db.execute('UPDATE jobs SET state=?, error=?, resume_after=?, updated=? WHERE id=?',
+                       ('paused', str(reason)[:300], time.time() + max(30, min(delay_seconds, 1800)),
+                        time.time(), jobid))
+            bjobs.record_event(db, jobid, 'paused', {'reason': str(reason)[:160],
+                                                     'retry_after_seconds': int(delay_seconds)})
+        return self.get(jobid)
+
+    def events(self, jobid, limit=40):
+        with self.connect() as db:
+            return bjobs.list_events(db, jobid, limit)
+
+    def notification_list(self, limit=50):
+        with self.connect() as db:
+            return bjobs.list_notifications(db, limit)
+
+    def notification_read(self, ids):
+        with self.connect() as db:
+            bjobs.mark_read(db, ids)
+
+    def add_push_subscription(self, sub):
+        with self.connect() as db:
+            return bjobs.add_subscription(db, sub)
 
 
 class Worker:
@@ -671,7 +725,19 @@ class Worker:
                 else:
                     raise ValueError('Unsupported job kind')
                 self.store.finish(jobid, result=result)
-            except Exception as error: self.store.finish(jobid, error=error)
+            except Exception as error:
+                # Background Job Engine: temporary model/HTTP availability
+                # problems (429/524) PAUSE the job with progress saved instead
+                # of failing it; bounded by the attempts counter (max 3 runs).
+                try:
+                    attempts = (self.store.get(jobid) or {}).get('attempts') or 1
+                    if bjobs.is_rate_limit_error(error) and attempts < 3:
+                        self.store.pause(jobid, 'Rate limited: %s' % str(error)[:120],
+                                         delay_seconds=60 * (2 ** attempts))
+                        continue
+                except Exception:
+                    pass
+                self.store.finish(jobid, error=error)
 
     def run_studio(self, jobid, payload):
         # Creator build with REAL checks in RestrictedExecutor (trusted mode).
@@ -975,7 +1041,14 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
                     limit = parse_qs(urlsplit(self.path).query).get('limit', ['20'])[0]
                     return self.reply(200, {'journal': tools.REGISTRY.journal(limit)})
                 return self.reply(200, {'tools': tools.REGISTRY.list()})
-            if path == '/jobs': return self.reply(200, {'jobs': store.list_jobs()})
+            if path == '/jobs':
+                jobs = [{**j, 'status': bjobs.display_state(j['state'])} for j in store.list_jobs()]
+                return self.reply(200, {'jobs': jobs})
+            if path == '/notifications': return self.reply(200, {'notifications': store.notification_list()})
+            if path == '/push/vapid-public-key':
+                public, _private = bjobs.ensure_vapid(str(store.directory))
+                return self.reply(200, {'key': public,
+                                        'push_available': bool(public)})
             if projects is not None:
                 try:
                     reply = self.project_routes(path)
@@ -986,7 +1059,12 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
             m = re.fullmatch(r'/jobs/([0-9a-f]{32})', path)
             if not m: return self.reply(404, {'error': 'not found'})
             result = store.get(m.group(1))
-            return self.reply(200, result) if result else self.reply(404, {'error': 'not found'})
+            if not result: return self.reply(404, {'error': 'not found'})
+            events = store.events(result['id'])
+            result['status'] = bjobs.display_state(result['state'])
+            result['events'] = events
+            result['progress'] = bjobs.progress_from_events(events)
+            return self.reply(200, result)
         def do_DELETE(self):
             if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
             if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
@@ -1005,6 +1083,25 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
             if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
             if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
             path = urlsplit(self.path).path
+            if path == '/push/subscribe':
+                try:
+                    length = int(self.headers.get('Content-Length', ''))
+                    if not 0 < length <= MAX_BODY: return self.reply(413, {'error': 'invalid body size'})
+                    raw = self.rfile.read(length)
+                    store.add_push_subscription(json.loads(raw))
+                    return self.reply(200, {'ok': True})
+                except (ValueError, UnicodeDecodeError, RecursionError, TypeError) as error:
+                    return self.reply(400, {'error': str(error)[:200] or 'invalid subscription'})
+            if path == '/notifications/read':
+                try:
+                    length = int(self.headers.get('Content-Length', ''))
+                    if not 0 < length <= MAX_BODY: return self.reply(413, {'error': 'invalid body size'})
+                    raw = self.rfile.read(length)
+                    obj = json.loads(raw)
+                    store.notification_read(obj.get('ids'))
+                    return self.reply(200, {'ok': True})
+                except (ValueError, UnicodeDecodeError, RecursionError, TypeError) as error:
+                    return self.reply(400, {'error': str(error)[:200] or 'invalid request'})
             m = re.fullmatch(r'/jobs/([0-9a-f]{32})/cancel', path)
             if m:
                 result = store.cancel(m.group(1))
