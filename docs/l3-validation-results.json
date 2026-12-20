@@ -1,13 +1,63 @@
 {
- "at": 1797718020.8810556,
+ "at": 1797721854.9114716,
  "checks": {
   "autonomous_cycle": {
    "ok": false,
-   "detail": "'ProjectMemory' object has no attribute 'project_snapshot'"
+   "detail": "job 1287c5db | files 0 | green checks 0 | status {'unverified': 1}",
+   "artifacts": [],
+   "rubrics": {
+    "requirements_testable": false,
+    "architecture_components": false,
+    "alternatives_compared": false,
+    "review_has_specific_issues": false,
+    "decision_log_nonempty": true,
+    "plans_have_acceptance": false
+   }
   },
   "memory_continuation": {
    "ok": false,
-   "detail": "'ProjectMemory' object has no attribute 'project_snapshot'"
+   "detail": "job 64a6ccd5 | memory decisions 0 | checkpoints 0 | history 0",
+   "sample_decision": null
+  },
+  "multi_agent": {
+   "ok": false,
+   "detail": "job a4a5226f | tasks 0 | done 0 | parallel False | integrity keys []",
+   "integrity": {}
+  },
+  "game3d_real_engine": {
+   "ok": true,
+   "detail": "structural ok=False | engine ran=False refusal=the Godot editor/runtime binary is not installed in this deployment — script/sce",
+   "engine_checks": {
+    "ok": false,
+    "ran": false,
+    "engine": "godot4",
+    "checks": [],
+    "refusal": "the Godot editor/runtime binary is not installed in this deployment — script/scene checks ran structurally only; install godot4-headless for engine-level verification"
+   },
+   "design_mechanics": 5
+  },
+  "memory_run1": {
+   "ok": false,
+   "detail": "state=done | files 0 | decisions 0"
+  },
+  "memory_run2_continuation": {
+   "ok": true,
+   "detail": "state=done | memory decisions 1 | checkpoints 1 | history 1 | files 4",
+   "sample_decision": {
+    "at": 1797728291.3076618,
+    "decision": "Testing framework for counter operations: chose pytest",
+    "rationale": "The project assumes a testing framework supporting parametrized tests (e.g., pytest). pytest's built‑in parametrization, concise syntax, and industry standard reduce boilerplate for decrement and total integration tests while maintaining deterministic, CI‑runnable suites.",
+    "source": "design",
+    "alternatives": [
+     "pytest",
+     "unittest"
+    ]
+   }
+  },
+  "multi_agent_big_project": {
+   "ok": false,
+   "detail": "state=done | tasks 0 | done 0 | parallel False | files 0 | green 0",
+   "integrity": null
   }
  }
 }

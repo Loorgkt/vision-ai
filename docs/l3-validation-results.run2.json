@@ -1,0 +1,30 @@
+{
+ "at": 1797718020.8810556,
+ "checks": {
+  "autonomous_cycle": {
+   "ok": false,
+   "detail": "'ProjectMemory' object has no attribute 'project_snapshot'"
+  },
+  "memory_continuation": {
+   "ok": false,
+   "detail": "'ProjectMemory' object has no attribute 'project_snapshot'"
+  },
+  "multi_agent": {
+   "ok": false,
+   "detail": "job 45746169 | tasks 0 | done 0 | parallel False | integrity keys []",
+   "integrity": {}
+  },
+  "game3d_real_engine": {
+   "ok": true,
+   "detail": "structural ok=False | engine ran=False refusal=the Godot editor/runtime binary is not installed in this deployment — script/sce",
+   "engine_checks": {
+    "ok": false,
+    "ran": false,
+    "engine": "godot4",
+    "checks": [],
+    "refusal": "the Godot editor/runtime binary is not installed in this deployment — script/scene checks ran structurally only; install godot4-headless for engine-level verification"
+   },
+   "design_mechanics": 5
+  }
+ }
+}

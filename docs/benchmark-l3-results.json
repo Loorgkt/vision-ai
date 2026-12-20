@@ -60,5 +60,301 @@
    }
   ],
   "external_blocks": []
+ },
+ {
+  "at": 1797708662.9351618,
+  "projects": [
+   {
+    "id": "telegram",
+    "state": "failed",
+    "error": "Model response truncated at token budget",
+    "flags": {},
+    "stats": {}
+   },
+   {
+    "id": "game2d",
+    "state": "failed",
+    "error": "Invalid task files in architect response",
+    "flags": {},
+    "stats": {}
+   },
+   {
+    "id": "game3d",
+    "state": "failed",
+    "error": "Invalid task files in architect response",
+    "flags": {},
+    "stats": {}
+   },
+   {
+    "id": "multiservice",
+    "state": "done",
+    "flags": {
+     "architecture": false,
+     "completeness": false,
+     "actual_run": false,
+     "functionality": false,
+     "persistence": false,
+     "security": false,
+     "testing": false,
+     "self_fixing": true,
+     "requirements": false
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 0,
+     "status_counts": {
+      "unverified": 1
+     },
+     "files": 0,
+     "high_severity": 0
+    }
+   },
+   {
+    "id": "improve",
+    "state": "done",
+    "flags": {
+     "architecture": false,
+     "completeness": false,
+     "actual_run": false,
+     "functionality": false,
+     "persistence": false,
+     "security": false,
+     "testing": false,
+     "self_fixing": true,
+     "requirements": false
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 0,
+     "status_counts": {
+      "unverified": 1
+     },
+     "files": 0,
+     "high_severity": 0
+    }
+   }
+  ],
+  "external_blocks": [
+   {
+    "project": "shop",
+    "reason": "Model unavailable: HTTP 429"
+   },
+   {
+    "project": "webplatform",
+    "reason": "Model unavailable: HTTP 429"
+   },
+   {
+    "project": "desktop",
+    "reason": "Model unavailable: HTTP 429"
+   }
+  ]
+ },
+ {
+  "at": 1797721854.9088006,
+  "projects": [
+   {
+    "id": "shop",
+    "state": "done",
+    "flags": {
+     "architecture": true,
+     "completeness": false,
+     "actual_run": false,
+     "functionality": false,
+     "persistence": false,
+     "security": true,
+     "testing": false,
+     "self_fixing": false,
+     "requirements": true
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 1,
+     "status_counts": {
+      "pending": 18,
+      "done": 0,
+      "failed": 1
+     },
+     "files": 1,
+     "high_severity": 0
+    }
+   },
+   {
+    "id": "webplatform",
+    "state": "done",
+    "flags": {
+     "architecture": false,
+     "completeness": false,
+     "actual_run": false,
+     "functionality": false,
+     "persistence": false,
+     "security": false,
+     "testing": false,
+     "self_fixing": true,
+     "requirements": false
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 0,
+     "status_counts": {
+      "unverified": 1
+     },
+     "files": 0,
+     "high_severity": 0
+    }
+   },
+   {
+    "id": "desktop",
+    "state": "done",
+    "flags": {
+     "architecture": true,
+     "completeness": true,
+     "actual_run": false,
+     "functionality": true,
+     "persistence": false,
+     "security": true,
+     "testing": false,
+     "self_fixing": true,
+     "requirements": true
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 0,
+     "status_counts": {
+      "pending": 0,
+      "done": 5,
+      "failed": 0
+     },
+     "files": 5,
+     "high_severity": 0
+    }
+   },
+   {
+    "id": "telegram",
+    "state": "done",
+    "flags": {
+     "architecture": false,
+     "completeness": false,
+     "actual_run": false,
+     "functionality": false,
+     "persistence": false,
+     "security": false,
+     "testing": false,
+     "self_fixing": true,
+     "requirements": false
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 0,
+     "status_counts": {
+      "unverified": 1
+     },
+     "files": 0,
+     "high_severity": 0
+    }
+   },
+   {
+    "id": "game2d",
+    "state": "done",
+    "flags": {
+     "architecture": true,
+     "completeness": false,
+     "actual_run": false,
+     "functionality": false,
+     "persistence": false,
+     "security": false,
+     "testing": false,
+     "self_fixing": true,
+     "requirements": false
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 1,
+     "status_counts": {
+      "pending": 12,
+      "done": 0,
+      "failed": 1
+     },
+     "files": 0,
+     "high_severity": 0
+    }
+   },
+   {
+    "id": "game3d",
+    "state": "done",
+    "flags": {
+     "architecture": true,
+     "completeness": false,
+     "actual_run": false,
+     "functionality": false,
+     "persistence": false,
+     "security": false,
+     "testing": false,
+     "self_fixing": true,
+     "requirements": false
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 1,
+     "status_counts": {
+      "pending": 8,
+      "done": 0,
+      "failed": 1
+     },
+     "files": 0,
+     "high_severity": 0
+    }
+   },
+   {
+    "id": "multiservice",
+    "state": "done",
+    "flags": {
+     "architecture": false,
+     "completeness": false,
+     "actual_run": false,
+     "functionality": false,
+     "persistence": false,
+     "security": false,
+     "testing": false,
+     "self_fixing": true,
+     "requirements": false
+    },
+    "stats": {
+     "green_tests": 0,
+     "failed_checks": 0,
+     "status_counts": {
+      "unverified": 1
+     },
+     "files": 0,
+     "high_severity": 0
+    }
+   },
+   {
+    "id": "improve",
+    "state": "done",
+    "flags": {
+     "architecture": true,
+     "completeness": false,
+     "actual_run": true,
+     "functionality": true,
+     "persistence": false,
+     "security": true,
+     "testing": true,
+     "self_fixing": true,
+     "requirements": true
+    },
+    "stats": {
+     "green_tests": 3,
+     "failed_checks": 0,
+     "status_counts": {
+      "pending": 0,
+      "done": 4,
+      "failed": 0
+     },
+     "files": 4,
+     "high_severity": 0
+    }
+   }
+  ],
+  "external_blocks": []
  }
 ]
