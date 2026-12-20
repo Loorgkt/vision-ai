@@ -313,11 +313,20 @@ class PlanExecutor:
         files = [f for f in data if f['path'] in allowed]
         return files, model
 
-    def run(self, goal, board=None, files=None, replan=True):
+    def run(self, goal, board=None, files=None, replan=True, event_sink=None):
         events = []
+
+        def emit(entry):
+            """Record an execution event and stream it live (Project Journal)."""
+            events.append(entry)
+            if event_sink is not None:
+                try:
+                    event_sink(dict(entry))
+                except Exception:
+                    pass  # the feed is best-effort; execution never breaks for it
         if board is None:
             board, model = self.plan_board(goal)
-            events.append({'phase': 'plan', 'model': model, 'tasks': len(board['tasks'])})
+            emit({'phase': 'plan', 'model': model, 'tasks': len(board['tasks'])})
         else:
             board = normalize_board(board)
             for t in board['tasks']:  # a fresh session retries failed work
@@ -345,7 +354,7 @@ class PlanExecutor:
                     failed_ids.add(task['id'])
                     verify_log.setdefault(task['id'], []).append(
                         {'spec': 'generate', 'ok': False, 'detail': str(error)[:200]})
-                    events.append({'phase': 'generate-error', 'task': task['id'],
+                    emit({'phase': 'generate-error', 'task': task['id'],
                                    'error': str(error)[:200]})
                     if replan:
                         replan = False
@@ -354,12 +363,12 @@ class PlanExecutor:
                         for t in board['tasks']:
                             if prev_status.get(t['id']) == 'done':
                                 t['status'] = 'done'
-                        events.append({'phase': 'replan', 'model': model,
+                        emit({'phase': 'replan', 'model': model,
                                        'tasks': len(board['tasks']), 'after': 'generate-error'})
                     continue
                 accumulated.extend(task_files)
                 have |= {f['path'] for f in task_files}
-                events.append({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model,
+                emit({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model,
                                'knowledge_attached': bool(getattr(self, 'last_knowledge', ''))})
             outcomes = run_verify([s for s in task['verify'] if s != 'tests'],
                                  accumulated, self.executor_factory, scope=task['files'])
@@ -368,12 +377,12 @@ class PlanExecutor:
                                                  if deferred_tests else [])
             if all(o['ok'] for o in outcomes):
                 task['status'] = 'done'
-                events.append({'phase': 'verify', 'task': task['id'], 'ok': True,
+                emit({'phase': 'verify', 'task': task['id'], 'ok': True,
                                'deferred_tests': deferred_tests})
             else:
                 task['status'] = 'failed'
                 failed_ids.add(task['id'])
-                events.append({'phase': 'verify', 'task': task['id'], 'ok': False,
+                emit({'phase': 'verify', 'task': task['id'], 'ok': False,
                                'failed': [o['spec'] for o in outcomes if not o['ok']]})
                 if replan:
                     # exactly one re-planning round for the whole run
@@ -385,7 +394,7 @@ class PlanExecutor:
                             t['status'] = 'done'
                     # failed ids re-enter the new board as the architect decides —
                     # one honest retry under the re-planned shape
-                    events.append({'phase': 'replan', 'model': model, 'tasks': len(board['tasks'])})
+                    emit({'phase': 'replan', 'model': model, 'tasks': len(board['tasks'])})
                 # a failed task never blocks the engine: the loop continues with
                 # other ready tasks; dependents of failed tasks are reported as
                 # blocked instead of silently stalling.
@@ -405,7 +414,7 @@ class PlanExecutor:
                     overlay = {f['path']: f for f in fixed}
                     accumulated = [overlay.get(f['path'], f) for f in accumulated] + \
                                   [f for f in fixed if f['path'] not in {x['path'] for x in accumulated}]
-                    events.append({'phase': 'repair', 'task': task['id'], 'model': model,
+                    emit({'phase': 'repair', 'task': task['id'], 'model': model,
                                    'attempt': attempt + 1, 'files': sorted(overlay)})
                     scope = _test_scope_for(task['files'], accumulated) + list(task['files'])
                     outcomes = run_verify(['tests'], accumulated, self.executor_factory, scope=scope)
@@ -414,10 +423,10 @@ class PlanExecutor:
             verify_log[task['id']] = [o for o in verify_log.get(task['id'], []) if o.get('ok') is not None] + outcomes
             if not all(o['ok'] for o in outcomes):
                 task['status'] = 'failed'
-                events.append({'phase': 'verify-late', 'task': task['id'], 'ok': False,
+                emit({'phase': 'verify-late', 'task': task['id'], 'ok': False,
                                'scope': scope})
             else:
-                events.append({'phase': 'verify-late', 'task': task['id'], 'ok': True, 'scope': scope})
+                emit({'phase': 'verify-late', 'task': task['id'], 'ok': True, 'scope': scope})
 
         # aggregate check: the FULL suite once at the end when nothing failed
         status_counts = {s: sum(1 for t in board['tasks'] if t['status'] == s) for s in STATUSES}

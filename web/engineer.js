@@ -174,6 +174,7 @@
     Backend.submitAutonomous(goal, $('engConsentExec').checked, opts).then(function (job) {
       currentJob = job.id;
       clearDraft();
+      if (window.VisionJournal) window.VisionJournal.track(job.id);
       status('Задача ' + job.id.slice(0, 8) + ' принята.');
       stop();
       timer = setInterval(poll, 5000);

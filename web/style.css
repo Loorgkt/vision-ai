@@ -27,3 +27,26 @@
 .char-count.warn{color:#b45309}
 .char-count.over{color:#b91c1c;font-weight:600}
 @media(max-width:480px){.goal-input{min-height:180px}}
+
+/* Project Journal */
+.status-chip{display:inline-block;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:600;background:#e5e7eb;color:#374151}
+.status-chip.running,.status-chip.queued{background:#dbeafe;color:#1d4ed8}
+.status-chip.completed{background:#dcfce7;color:#15803d}
+.status-chip.failed,.status-chip.cancelled{background:#fee2e2;color:#b91c1c}
+.status-chip.paused{background:#fef3c7;color:#b45309}
+.stage-list{list-style:none;margin:0;padding:0}
+.stage-row{display:flex;align-items:center;gap:10px;padding:7px 4px;border-bottom:1px solid rgba(120,120,120,.14);font-size:14px}
+.stage-dot{width:10px;height:10px;border-radius:50%;flex:0 0 auto;background:#d1d5db}
+.stage-row.ok .stage-dot{background:#22c55e}
+.stage-row.run .stage-dot{background:#3b82f6;animation:pjPulse 1.2s infinite}
+.stage-row.err .stage-dot{background:#ef4444}
+.stage-row.skip .stage-dot{background:#e5e7eb}
+@keyframes pjPulse{0%,100%{opacity:1}50%{opacity:.35}}
+.stage-title{flex:1}
+.stage-state{font-size:12px;color:#6b7280;white-space:nowrap}
+.build-log{max-height:340px;overflow-y:auto;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.6;list-style:none;padding-left:0}
+.build-log li{border-bottom:1px dashed rgba(120,120,120,.12);padding:2px 0}
+.report-row{margin:10px 0}
+.report-text{white-space:pre-wrap;word-break:break-word;font-size:13px;background:rgba(120,120,120,.08);padding:8px 10px;border-radius:8px;margin:4px 0 0}
+.file-content{max-height:260px;overflow:auto;font-size:11.5px;background:rgba(120,120,120,.08);padding:8px;border-radius:8px;white-space:pre}
+@media(max-width:480px){.stage-row{font-size:13px}.build-log{max-height:260px;font-size:11.5px}}

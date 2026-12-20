@@ -691,10 +691,21 @@ class Worker:
                     auton = _load_sibling('vision_autonomous', 'autonomous.py')
                     agent_mod = load_agent_module()
                     gw_factory = self.gateway_factory or agent_mod.FreeModelGateway
+
+                    def journal_sink(entry):
+                        # Project Journal: every real action persists live
+                        # (survives restarts; visible while the job runs).
+                        try:
+                            with self.store.connect() as db:
+                                bjobs.record_event(db, jobid, 'phase', entry)
+                        except Exception:
+                            pass
+
                     result = auton.run_autonomous(
                         payload['goal'], payload, gw_factory(),
                         Path(self.store.directory) / 'autonomous' / jobid,
-                        executor_factory=executor_factory)
+                        executor_factory=executor_factory,
+                        event_sink=journal_sink)
                 elif kind == 'web_control_run':
                     webc = _load_sibling('vision_web_control', 'web_control.py')
                     result = webc.run_session(payload['actions'],

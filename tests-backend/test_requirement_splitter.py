@@ -167,3 +167,39 @@ def test_long_goal_is_split_and_every_part_reaches_planning():
     ids = [t['id'] for t in result['board']['tasks']]
     assert ids == ['p1_t1', 'p1_t2', 'p2_t1', 'p2_t2']
     assert result['status_counts'].get('done', 0) >= 2
+
+
+# ---------------- Project Journal: live event streaming ----------------
+
+def test_journal_streams_live_events_including_plan_engine():
+    """Every real action reaches the event sink as it happens (started markers,
+    phase completions and PlanExecutor events), and mark_start never pollutes
+    the result journal."""
+    collected = []
+
+    def sink(entry):
+        collected.append(entry)
+
+    goal = 'Build a tiny calculator: a calc module with unit tests and an index.html page'
+    gw = tc.Fake({'architect': [REQ_A, DESIGN] + [BOARD] * 6,
+                  'reviewer': [REVIEW],
+                  'developer': [T1, T2] + [T1, T2] * 2})
+    result = autonomous.run_autonomous(
+        goal, {'allow_external_model': True, 'allow_trusted_execution': True,
+               'memory_root': '/tmp/rs_memory2'}, gw, Path('/tmp/rs_run') / 'j',
+        executor_factory=executor_factory, event_sink=sink)
+
+    phases = [(e.get('phase'), e.get('started')) for e in collected]
+    # honest start markers for the major phases
+    assert ('start', True) in phases and ('requirements', True) in phases
+    assert ('plan-engine', True) in phases
+    # real completion entries streamed too
+    stream_done = [e for e in collected if not e.get('started')]
+    assert any(e.get('phase') == 'requirements' for e in stream_done)
+    assert any(e.get('phase') == 'finish' for e in stream_done)
+    # PlanExecutor events stream live (plan/generate/verify)
+    planner_phases = {e.get('phase') for e in collected}
+    assert 'plan' in planner_phases and 'generate' in planner_phases and 'verify' in planner_phases
+    # mark_start entries stay out of the result journal
+    assert not any(e.get('started') for e in result['journal'])
+    assert result['ok'] is True

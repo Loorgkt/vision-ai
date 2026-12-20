@@ -55,11 +55,24 @@ class AutonomousError(Exception):
 
 
 class Journal:
-    """Shared action journal: one ordered list of every agent/tool step."""
+    """Shared action journal: one ordered list of every agent/tool step.
 
-    def __init__(self):
+    `sink` (optional) receives every entry as it happens — the Project Journal
+    feed (job_events). `mark_start` streams honest phase-start markers to the
+    sink only, so the result journal stays clean while the UI shows what is
+    running RIGHT NOW without inventing progress."""
+
+    def __init__(self, sink=None):
         self.entries = []
+        self.sink = sink
         self._t0 = time.time()
+
+    def _push_sink(self, entry):
+        if self.sink is not None:
+            try:
+                self.sink(dict(entry))
+            except Exception:
+                pass  # the feed is best-effort; execution never breaks for it
 
     def add(self, phase, detail, **extra):
         entry = {'step': len(self.entries) + 1, 'phase': phase,
@@ -67,7 +80,14 @@ class Journal:
                  'detail': str(detail)[:300]}
         entry.update(extra)
         self.entries.append(entry)
+        self._push_sink(entry)
         return entry
+
+    def mark_start(self, phase, detail):
+        """Announce that work on `phase` begins (live feed only)."""
+        self._push_sink({'step': 0, 'phase': phase, 'started': True,
+                         't_ms': int((time.time() - self._t0) * 1000),
+                         'detail': str(detail)[:300]})
 
 
 def _auto_build_kind(files):
@@ -100,7 +120,7 @@ def _engine_for(kind, files):
 
 
 def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
-                   browser_factory=None):
+                   browser_factory=None, event_sink=None):
     """One full LEVEL-3 autonomous development cycle."""
     if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 20000:
         raise AutonomousError('goal must be 3..20000 characters')
@@ -121,7 +141,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     if not isinstance(workers, int) or not 1 <= workers <= coordinator.MAX_WORKERS:
         raise AutonomousError('parallel must be 1..%d' % coordinator.MAX_WORKERS)
 
-    journal = Journal()
+    journal = Journal(sink=event_sink)
     work_root = Path(work_root)
     memory = project_memory.ProjectMemory(options.get('memory_root') or work_root / 'memory')
     log = intelligence.DecisionLog()
@@ -134,6 +154,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                     total_chars=len(goal), budget=split['budget'],
                     parts=[pt['title'] for pt in split['parts']])
 
+    journal.mark_start('start', 'запуск цикла проекта')
     # ---- 0) understand existing code (if any) ----
     existing = options.get('files')
     existing_map = None
@@ -149,6 +170,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     if resume:
         journal.add('memory', 'resume context loaded')
 
+    journal.mark_start('requirements', 'анализ требований пользователя')
     # ---- 1..3) requirements, architecture, self-check ----
     # A dead provider must yield a STRUCTURED, auditable result — never an
     # unhandled exception (surfaced by the final validation run).
@@ -165,6 +187,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         journal.add('requirements', 'requirements analyzed',
                     functional=len(requirements['functional']),
                     risks=len(requirements['risks']), model=requirements.get('model'))
+        journal.mark_start('architecture', 'проектирование архитектуры')
         goal_view = req_split.digest(split) if split['split'] else goal
         design = intelligence.design_architecture(goal_view, requirements, gateway,
                                                   existing=existing_map)
@@ -199,6 +222,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                              'history': memory.runs(project_id)}
         return out
 
+    journal.mark_start('coordinator', 'составление плана и распределение задач')
     log.from_design(design)
     if project_id:
         memory.record_decisions(project_id, log.entries())
@@ -219,6 +243,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         goal_context += '\n\n' + resume
 
     # ---- 6) execution via the Planning Engine ----
+    journal.mark_start('plan-engine', 'создание файлов, код и тесты')
     planner = planning.PlanExecutor(gateway, work_root / 'plan', executor_factory=executor_factory)
     try:
         if split['split']:
@@ -233,7 +258,8 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                 if resume:
                     part_context += '\n\n' + resume
                 try:
-                    part_state = planner.run(part_context, replan=True, files=accumulated)
+                    part_state = planner.run(part_context, replan=True, files=accumulated,
+                                            event_sink=event_sink)
                 except Exception as part_error:
                     journal.add('plan-engine', 'part %d failed: %s' % (index + 1, str(part_error)[:120]),
                                 ok=False)
@@ -247,7 +273,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             state = req_split.merge_states(states)
             state['board']['goal'] = goal
         else:
-            state = planner.run(goal_context, replan=True)
+            state = planner.run(goal_context, replan=True, event_sink=event_sink)
     except Exception as error:
         journal.add('plan-engine', 'execution failed: %s' % str(error)[:160], ok=False)
         out = {
@@ -272,6 +298,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     journal.add('plan-engine', 'execution finished',
                 status_counts=state.get('status_counts'), all_done=state.get('all_done'))
 
+    journal.mark_start('diagnostics', 'поиск и исправление ошибок')
     # ---- 7) diagnostics second wave for failed tasks ----
     diagnostics_report = []
     board = state['board']
