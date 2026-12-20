@@ -1081,8 +1081,13 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
             return self.reply(200, {'deleted': True})
         def do_POST(self):
             if self.rate_limited(): return self.reply(429, {'error': 'rate limit exceeded'})
-            if not self.authorized(): return self.reply(401, {'error': 'unauthorized'})
             path = urlsplit(self.path).path
+            # The allowlisted chat proxy is KEYLESS (still rate-limited): the
+            # free upstream needs no key, so phone users need no API key either.
+            # Every other route stays behind the backend token.
+            if path not in ('/chat/completions', '/v1/chat/completions') \
+                    and not self.authorized():
+                return self.reply(401, {'error': 'unauthorized'})
             if path == '/push/subscribe':
                 try:
                     length = int(self.headers.get('Content-Length', ''))

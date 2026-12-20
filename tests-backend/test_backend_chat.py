@@ -169,19 +169,28 @@ def test_v1_alias_and_json_response(tmp_path):
         proc.terminate(); proc.wait(timeout=10); mock.stop()
 
 
-def test_requires_auth_and_allowlist(tmp_path):
+def test_chat_is_keyless_and_allowlisted(tmp_path):
     mock = MockUpstream()
     proc, port, token = start_server(tmp_path, mock)
     try:
+        # chat needs NO API key (free model; rate-limited proxy)
         req = urllib.request.Request(f'http://127.0.0.1:{port}/chat/completions',
                                      data=json.dumps(chat_body()).encode(), method='POST')
+        with urllib.request.urlopen(req, timeout=30) as response:
+            assert response.status == 200
+        # ...but the model allowlist still applies
+        status, raw, _ = request_raw(port, token, '/chat/completions', chat_body(model='gpt-9000'))
+        assert status == 400 and b'allowlist' in raw
+        # and job routes remain protected by the backend token
+        req = urllib.request.Request(f'http://127.0.0.1:{port}/jobs',
+                                     data=json.dumps({'kind': 'validate_project',
+                                                      'payload': {'files': []}}).encode(),
+                                     method='POST')
         try:
             with urllib.request.urlopen(req, timeout=30) as response:
                 assert response.status != 200
         except urllib.error.HTTPError as error:
             assert error.code == 401
-        status, raw, _ = request_raw(port, token, '/chat/completions', chat_body(model='gpt-9000'))
-        assert status == 400 and b'allowlist' in raw
     finally:
         proc.terminate(); proc.wait(timeout=10); mock.stop()
 
