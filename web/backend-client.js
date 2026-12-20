@@ -13,9 +13,29 @@ window.VisionBackendClient = Object.freeze({
    let data;
    if(body!==undefined){data=JSON.stringify(body);if(new TextEncoder().encode(data).length>2000000)throw new Error('Запрос слишком большой.');headers['Content-Type']='application/json';}
    if(options.idempotency!==undefined){if(typeof options.idempotency!=='string'||!/^[A-Za-z0-9._-]{1,100}$/.test(options.idempotency))throw new Error('Некорректный ключ повторного запроса.');headers['Idempotency-Key']=options.idempotency;}
-   const response=await fetch(baseURL+path,{method,headers,body:data,signal:options.signal,credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'});
-   if(!response.ok){const error=new Error(`Ошибка backend: HTTP ${response.status}.`);error.status=response.status;throw error;}
+   const timeoutMs=typeof options.timeout==='number'&&options.timeout>0?options.timeout:30000;
+   const controller=typeof AbortController==='function'?new AbortController():null;
+   let timer=null,timedOut=false;
+   if(controller){
+    timer=setTimeout(function(){timedOut=true;try{controller.abort();}catch(_){}},timeoutMs);
+    if(options.signal){if(options.signal.aborted)controller.abort();else options.signal.addEventListener('abort',function(){try{controller.abort();}catch(_){}});}
+   }
+   let response;
+   try{
+    response=await fetch(baseURL+path,{method,headers,body:data,signal:controller?controller.signal:options.signal,credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer'});
+   }catch(err){
+    if(timedOut){const e=new Error('Backend не ответил за '+Math.round(timeoutMs/1000)+' с — запрос прерван. Проверьте соединение и повторите.');e.timeout=true;throw e;}
+    throw new Error('Сетевая ошибка: '+(err&&err.message?err.message:'запрос не выполнен')+'. Проверьте URL backend и подключение.');
+   }finally{if(timer)clearTimeout(timer);}
    const text=await response.text();if(text.length>2000000)throw new Error('Ответ backend слишком большой.');
+   if(!response.ok){
+    let detail='';
+    try{const parsed=JSON.parse(text);detail=String((parsed&&(parsed.error||parsed.message))||text).slice(0,240);}catch(_){detail=text.slice(0,240);}
+    const hint=response.status===401?' (проверьте токен backend в настройках)':response.status===429?' (слишком много запросов — подождите минуту)':'';
+    const error=new Error('Ошибка backend: HTTP '+response.status+' — '+detail+hint);
+    error.status=response.status;
+    throw error;
+   }
    try{return JSON.parse(text);}catch(_){throw new Error('Backend вернул некорректный JSON.');}
   }
   return Object.freeze({

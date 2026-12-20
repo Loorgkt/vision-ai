@@ -95,17 +95,31 @@
   function poll() {
     if (!currentJob || !window.Backend) return;
     Backend.jobs.get(currentJob).then(function (rec) {
-      if (rec.state === 'done') {
-        status('Цикл завершён.');
+      var st = rec.state || rec.status;
+      if (st === 'done' || st === 'completed') {
+        status('Цикл завершён.' + ((rec.result && rec.result.ok === false)
+          ? ' Есть ограничения — откройте «Журнал проекта».' : ''));
         render(rec.result || {});
         stop();
-      } else if (rec.state === 'failed' || rec.state === 'error' || rec.state === 'cancelled') {
-        status('Задача не выполнена: ' + String(rec.error || rec.state).slice(0, 160));
+      } else if (st === 'failed' || st === 'error' || st === 'cancelled') {
+        status('Задача не выполнена: ' + String(rec.error || st).slice(0, 160));
+        render(rec.result || {});
         stop();
+      } else if (st === 'paused') {
+        status('Пауза после перегрузки модели — продолжение автоматически (попытка ' + (rec.attempts || 1) + ' из 3).');
+      } else if (st === 'queued') {
+        status('Задача в очереди — скоро начнётся.');
       } else {
-        status('Выполняется… состояние: ' + rec.state);
+        status('Выполняется… состояние: ' + st);
       }
     }).catch(function (error) {
+      if (error && error.status === 404) {
+        stop();
+        currentJob = null;
+        try { localStorage.removeItem(ENG_JOB_KEY); } catch (e) { /* ignore */ }
+        status('Сохранённая задача не найдена на сервере — запустите цикл заново.');
+        return;
+      }
       status('Ошибка связи: ' + error.message);
     });
   }
@@ -157,7 +171,28 @@
   restoreDraft();
   updateCounter();
 
+  /* ---- safe submit: no infinite «Отправка задачи…», no duplicate jobs ---- */
+  var submitting = false;
+  var ENG_JOB_KEY = 'vision-eng-job';
+
+  function saveEngJob(id) {
+    try { localStorage.setItem(ENG_JOB_KEY, id); } catch (e) { /* optional */ }
+  }
+
+  /* Stable per goal+options within a 5-minute window: a repeat press of the
+     same submission is deduplicated by the server (Idempotency-Key). */
+  function idempotencyKey(goal, opts) {
+    var s = goal + '|' + JSON.stringify(opts || {});
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+    }
+    return 'eng-' + Math.floor(Date.now() / 300000).toString(36) + '-' + h.toString(16) + '-' + s.length.toString(36);
+  }
+
   $('engStart').addEventListener('click', function () {
+    if (submitting) { status('Задача уже отправляется — дождитесь ответа сервера.'); return; }
     var goal = $('engGoal').value.trim();
     if (goal.length < 3) { status('Опишите цель проекта.'); return; }
     if (goal.length > 20000) {
@@ -170,18 +205,37 @@
     if (pid) opts.project_id = pid.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
     var web = $('engWebcheck').value.trim();
     if (web) opts.webcheck_url = web;
+    submitting = true;
+    $('engStart').disabled = true;
     status('Отправка задачи…');
-    Backend.submitAutonomous(goal, $('engConsentExec').checked, opts).then(function (job) {
+    var done = function () {
+      submitting = false;
+      try { $('engStart').disabled = false; } catch (e) { /* ignore */ }
+    };
+    var request;
+    try {
+      request = Backend.submitAutonomous(goal, $('engConsentExec').checked, opts, idempotencyKey(goal, opts));
+    } catch (error) {
+      done();
+      status('Ошибка: ' + error.message);
+      return;
+    }
+    request.then(function (job) {
+      if (!job || typeof job.id !== 'string' || !/^[0-9a-f]{32}$/.test(job.id)) {
+        throw new Error('Backend не подтвердил создание задачи — запуск не отмечается.');
+      }
       currentJob = job.id;
+      saveEngJob(job.id);
       clearDraft();
       if (window.VisionJournal) window.VisionJournal.track(job.id);
-      status('Задача ' + job.id.slice(0, 8) + ' принята.');
+      status('Задача ' + job.id.slice(0, 8) + ' принята' +
+        (job.created === false ? ' (повторное нажатие — новая задача не создавалась)' : '') + '.');
       stop();
       timer = setInterval(poll, 5000);
       poll();
     }).catch(function (error) {
       status('Ошибка: ' + error.message);
-    });
+    }).then(done, done);
   });
 
   $('engRefresh').addEventListener('click', function () {
@@ -291,6 +345,17 @@
       });
     }).catch(function (e) { out.textContent = 'Не удалось включить: ' + e.message; });
   });
+
+  /* Restore the last submitted job after reload/reopen. */
+  try {
+    var savedJob = localStorage.getItem(ENG_JOB_KEY);
+    if (savedJob && /^[0-9a-f]{32}$/.test(savedJob)) {
+      currentJob = savedJob;
+      status('Восстановлена задача ' + savedJob.slice(0, 8) + ' — обновляю состояние.');
+      timer = setInterval(poll, 5000);
+      poll();
+    }
+  } catch (e) { /* storage optional */ }
 
   refreshJobs();
   setInterval(refreshJobs, 6000);

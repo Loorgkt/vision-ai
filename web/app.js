@@ -53,6 +53,31 @@ try {
  const savedBackend=JSON.parse(localStorage.getItem(BACKEND_SECRET_STORE) || 'null');
  if(savedBackend && typeof savedBackend.token==='string' && savedBackend.token && typeof savedBackend.url==='string' && savedBackend.url===state.settings.backendUrl){backendSecret=savedBackend.token;rememberedBackend=true;}
 } catch (_) { showStorageWarning(); }
+/* Job API bridge. engineer.js/journal.js talk to `Backend.*` and `Backend.jobs.*`.
+   The client is built lazily from the CURRENT settings, so saving the URL/token
+   takes effect immediately. Missing settings surface as clear displayable errors
+   (never a silent hang or a bare ReferenceError). */
+function backendClient(){
+  const base=state.settings.backendUrl||'';
+  const token=typeof backendSecret==='string'?backendSecret:'';
+  if(!base)throw new Error('Backend не настроен: откройте «Настройки» и укажите URL backend.');
+  if(!token)throw new Error('Токен backend не введён: откройте «Настройки» → «Токен backend».');
+  return VisionBackendClient.create(base,token);
+}
+window.Backend=new Proxy({},{
+  get(_t,name){
+    if(name==='jobs')return window.Backend;
+    if(typeof name!=='string'||name==='then'||name==='catch'||name==='finally'||name==='toJSON')return undefined;
+    return function(){
+      try{
+        const client=backendClient();
+        const fn=client[name];
+        if(typeof fn!=='function')return Promise.reject(new Error('Недоступный метод backend: '+name));
+        return fn.apply(client,arguments);
+      }catch(err){return Promise.reject(err);}
+    };
+  }
+});
 function updateBackendStatus(){
  $('rememberBackend').checked=backendSecret ? rememberedBackend : true;
  $('backendToken').value='';
