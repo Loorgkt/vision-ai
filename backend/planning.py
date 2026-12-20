@@ -334,9 +334,11 @@ class PlanExecutor:
             goal_with_knowledge = goal + '\n\n' + context
         data, model = self._validated('architect',
             self.json_only + ' Shape: {"tasks":[{"id":"t1","title":"...","deps":[],"files":["path"],'
-            '"verify":["tests"| "file:path" | "tool:name:path"],"status":"pending"}]} with 4..'
-            '%d tasks forming a dependency DAG for the goal. Each task lists the files it adds. '
-            'Use verify "tests" for code tasks. Never claim work ran.%s' % (MAX_TASKS, extra),
+            '"verify":["tests"| "file:path" | "tool:name:path"],"status":"pending"}]} with 2..'
+            '%d tasks forming a dependency DAG for the goal. EVERY task MUST include a non-empty '
+            '"files" array listing the exact paths it creates — never add meta-tasks without files; '
+            'valid relative paths only. Use verify "tests" for code tasks. Never claim work ran.%s'
+            % (MAX_TASKS, extra),
             goal_with_knowledge, normalize_board)
         return data, model
 

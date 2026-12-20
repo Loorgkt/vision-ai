@@ -407,7 +407,7 @@ class AgentWorkflow:
                     content_error=error
             if attempt<2:
                 user=(user+'\n\nYour previous reply was not valid for this step: '
-                      +str(content_error)[:120]+'. Return ONLY the requested JSON object, '
+                      +str(content_error)[:300]+'. Return ONLY the requested JSON object, '
                       'compact, with real newlines in code and plain JSON escaping '
                       '(no double-escaped quotes); reduce file size if truncated.')
                 continue
