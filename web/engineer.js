@@ -114,9 +114,56 @@
     if (timer) { clearInterval(timer); timer = null; }
   }
 
+  /* ---- long-goal input: live counter + safe local draft ----
+     The text is never sliced anywhere: over-limit input is reported
+     explicitly (maxlength plus a hard check before submit). */
+  var DRAFT_KEY = 'vision-eng-goal-draft';
+  var draftTimer = null;
+
+  function updateCounter() {
+    var len = $('engGoal').value.length;
+    var el = $('engGoalCount');
+    el.textContent = len.toLocaleString('ru-RU') + ' / 20 000';
+    el.className = 'char-count' + (len > 19000 ? ' over' : len > 16000 ? ' warn' : '');
+  }
+
+  function saveDraft() {
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ text: $('engGoal').value, ts: Date.now() })); }
+    catch (e) { /* storage unavailable — the draft is optional */ }
+  }
+
+  function restoreDraft() {
+    try {
+      var raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      var saved = JSON.parse(raw);
+      if (saved && typeof saved.text === 'string' && saved.text && !$('engGoal').value) {
+        $('engGoal').value = saved.text.slice(0, 20000);
+        status('Восстановлен черновик с этого устройства.');
+      }
+    } catch (e) { /* corrupted draft is ignored */ }
+    updateCounter();
+  }
+
+  function clearDraft() {
+    try { localStorage.removeItem(DRAFT_KEY); } catch (e) { /* ignore */ }
+  }
+
+  $('engGoal').addEventListener('input', function () {
+    updateCounter();
+    if (draftTimer) clearTimeout(draftTimer);
+    draftTimer = setTimeout(saveDraft, 600);
+  });
+  restoreDraft();
+  updateCounter();
+
   $('engStart').addEventListener('click', function () {
     var goal = $('engGoal').value.trim();
     if (goal.length < 3) { status('Опишите цель проекта.'); return; }
+    if (goal.length > 20000) {
+      status('Текст длиннее 20 000 символов (' + goal.length + ') — сократите или разбейте задание. Текст не обрезается автоматически.');
+      return;
+    }
     if (!$('engConsentModel').checked) { status('Нужно согласие на отправку цели внешней модели.'); return; }
     var opts = { build_kind: $('engBuild').value };
     var pid = $('engProject').value.trim();
@@ -126,6 +173,7 @@
     status('Отправка задачи…');
     Backend.submitAutonomous(goal, $('engConsentExec').checked, opts).then(function (job) {
       currentJob = job.id;
+      clearDraft();
       status('Задача ' + job.id.slice(0, 8) + ' принята.');
       stop();
       timer = setInterval(poll, 5000);

@@ -41,7 +41,8 @@ import intelligence  # noqa: E402
 import knowledge as kn  # noqa: E402
 import planning  # noqa: E402
 import project_map  # noqa: E402
-import project_memory  # noqa: E402
+import project_memory
+import requirement_splitter as req_split  # noqa: E402
 import quality  # noqa: E402
 import web_control  # noqa: E402
 
@@ -101,8 +102,8 @@ def _engine_for(kind, files):
 def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                    browser_factory=None):
     """One full LEVEL-3 autonomous development cycle."""
-    if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 2000:
-        raise AutonomousError('goal must be 3..2000 characters')
+    if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 20000:
+        raise AutonomousError('goal must be 3..20000 characters')
     if not isinstance(options, dict):
         raise AutonomousError('options must be an object')
     if options.get('allow_external_model') is not True:
@@ -126,6 +127,13 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     log = intelligence.DecisionLog()
     journal.add('start', 'goal accepted', goal=goal[:120], project_id=project_id)
 
+    # ---- goal splitting: 20k input with bounded model calls ----
+    split = req_split.split_goal(goal)
+    if split['split']:
+        journal.add('understand', 'goal split into %d logical parts' % len(split['parts']),
+                    total_chars=len(goal), budget=split['budget'],
+                    parts=[pt['title'] for pt in split['parts']])
+
     # ---- 0) understand existing code (if any) ----
     existing = options.get('files')
     existing_map = None
@@ -145,21 +153,29 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     # A dead provider must yield a STRUCTURED, auditable result — never an
     # unhandled exception (surfaced by the final validation run).
     try:
-        requirements = intelligence.analyze_requirements(goal, gateway)
+        if split['split']:
+            per_part = []
+            for part in split['parts']:
+                per_part.append(intelligence.analyze_requirements(part['text'], gateway))
+            requirements = req_split.merge_requirements(per_part)
+            requirements['source_parts'] = [pt['title'] for pt in split['parts']]
+        else:
+            requirements = intelligence.analyze_requirements(goal, gateway)
         journal.add('requirements', 'requirements analyzed',
                     functional=len(requirements['functional']),
                     risks=len(requirements['risks']), model=requirements.get('model'))
-        design = intelligence.design_architecture(goal, requirements, gateway,
+        goal_view = req_split.digest(split) if split['split'] else goal
+        design = intelligence.design_architecture(goal_view, requirements, gateway,
                                                   existing=existing_map)
         journal.add('architecture', 'design produced',
                     components=[c['name'] for c in design['components']],
                     choices=[c['chosen'] for c in design['technology_choices']],
                     model=design.get('model'))
-        review = intelligence.self_check_design(goal, requirements, design, gateway)
+        review = intelligence.self_check_design(goal_view, requirements, design, gateway)
         journal.add('design-review', 'review verdict: %s' % review['verdict'],
                     issues=review['issues'][:5], model=review.get('model'))
         if review['verdict'] == 'revise' and review['issues']:
-            design = intelligence.refine_design(goal, requirements, design, review, gateway)
+            design = intelligence.refine_design(goal_view, requirements, design, review, gateway)
             journal.add('architecture', 'design refined after review',
                         components=[c['name'] for c in design['components']],
                         model=design.get('model'))
@@ -201,7 +217,33 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     # ---- 6) execution via the Planning Engine ----
     planner = planning.PlanExecutor(gateway, work_root / 'plan', executor_factory=executor_factory)
     try:
-        state = planner.run(goal_context, replan=True)
+        if split['split']:
+            # long goal: feed the planning system part by part, carrying the
+            # generated files forward so later parts build on earlier ones
+            states, accumulated = [], []
+            for index in range(len(split['parts'])):
+                part_context = req_split.parts_context(split, index) + (
+                    '\n\nArchitecture plan:\n' + json.dumps(
+                        {'components': design['components'], 'data_model': design['data_model']},
+                        ensure_ascii=False)[:2500])
+                if resume:
+                    part_context += '\n\n' + resume
+                try:
+                    part_state = planner.run(part_context, replan=True, files=accumulated)
+                except Exception as part_error:
+                    journal.add('plan-engine', 'part %d failed: %s' % (index + 1, str(part_error)[:120]),
+                                ok=False)
+                    part_state = {'board': {'goal': part_context, 'tasks': []}, 'verify': {},
+                                  'files': accumulated, 'status_counts': {}, 'events': [],
+                                  'all_done': False}
+                accumulated = part_state.get('files') or accumulated
+                states.append(part_state)
+                journal.add('plan-engine', 'part %d/%d executed' % (index + 1, len(split['parts'])),
+                            status_counts=part_state.get('status_counts'))
+            state = req_split.merge_states(states)
+            state['board']['goal'] = goal
+        else:
+            state = planner.run(goal_context, replan=True)
     except Exception as error:
         journal.add('plan-engine', 'execution failed: %s' % str(error)[:160], ok=False)
         out = {
@@ -355,6 +397,8 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         'verify': state['verify'], 'status_counts': counts,
         'blocked': state.get('blocked'), 'final_tests': state.get('final_tests'),
         'requirements': requirements, 'design': design, 'review': review,
+        'goal_original': goal,
+        'goal_parts': [pt['title'] for pt in split['parts']] if split['split'] else [],
         'decision_log': log.entries(), 'components': components, 'conflicts': conflicts,
         'interfaces': interfaces, 'integrity': integrity,
         'diagnostics': diagnostics_report,

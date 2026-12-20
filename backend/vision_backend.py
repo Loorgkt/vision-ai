@@ -79,7 +79,7 @@ def validate_agent_run(payload):
     if not isinstance(payload, dict) or set(payload) != {'goal', 'allow_external_model'}:
         raise ValueError('Expected an object with goal and allow_external_model')
     goal = payload['goal']
-    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 5000:
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 20000:
         raise ValueError('Invalid goal')
     if payload['allow_external_model'] is not True:
         raise ValueError('agent_run sends the goal to an external free model provider; set allow_external_model to true after consent')
@@ -99,7 +99,7 @@ def validate_studio_run(payload):
     if payload['kind'] not in STUDIO_KINDS:
         raise ValueError('Unknown studio kind')
     goal = payload['goal']
-    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 20000:
         raise ValueError('Invalid goal')
     if payload['allow_external_model'] is not True:
         raise ValueError('studio_run sends the goal to an external free model provider; set allow_external_model to true after consent')
@@ -121,7 +121,7 @@ def validate_improve_run(payload):
             raise ValueError('Invalid project id')
     validate_project({'files': payload['files']})
     goal = payload['goal']
-    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 20000:
         raise ValueError('Invalid goal')
     if payload['allow_external_model'] is not True:
         raise ValueError('improve_run sends the project to an external free model provider; set allow_external_model to true after consent')
@@ -139,7 +139,7 @@ def validate_plan_run(payload):
     if not set(payload) <= {'goal', 'allow_external_model', 'allow_trusted_execution', 'board', 'files'}:
         raise ValueError('Unexpected plan_run fields')
     goal = payload['goal']
-    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 4000:
+    if not isinstance(goal, str) or not 1 <= len(goal.strip()) <= 20000:
         raise ValueError('Invalid goal')
     if payload['allow_external_model'] is not True:
         raise ValueError('plan_run sends the goal to an external free model provider; set allow_external_model to true after consent')
@@ -212,8 +212,8 @@ def validate_autonomous_run(payload):
     if payload.get('memory_root') is not None and not isinstance(payload['memory_root'], str):
         raise ValueError('memory_root must be a string')
     goal = payload['goal']
-    if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 2000:
-        raise ValueError('goal must be 3..2000 characters')
+    if not isinstance(goal, str) or not 3 <= len(goal.strip()) <= 20000:
+        raise ValueError('goal must be 3..20000 characters')
     if payload.get('allow_external_model') is not True:
         raise ValueError('autonomous_run runs the planning engine with an external '
                          'free model; set allow_external_model to true after consent')
@@ -232,8 +232,8 @@ def validate_design_run(payload):
     allowed = {'goal', 'allow_external_model', 'files'}
     if not set(payload) <= allowed or 'goal' not in payload:
         raise ValueError('Unexpected design_run fields')
-    if not isinstance(payload['goal'], str) or not 3 <= len(payload['goal'].strip()) <= 2000:
-        raise ValueError('goal must be 3..2000 characters')
+    if not isinstance(payload['goal'], str) or not 3 <= len(payload['goal'].strip()) <= 20000:
+        raise ValueError('goal must be 3..20000 characters')
     if payload.get('allow_external_model') is not True:
         raise ValueError('design_run consults an external free model; set '
                          'allow_external_model to true after consent')
@@ -259,8 +259,8 @@ def validate_game_run(payload):
     allowed = {'goal', 'engine', 'files', 'allow_external_model', 'allow_trusted_execution'}
     if not set(payload) <= allowed or 'goal' not in payload:
         raise ValueError('Unexpected game_run fields')
-    if not isinstance(payload['goal'], str) or not 3 <= len(payload['goal'].strip()) <= 2000:
-        raise ValueError('goal must be 3..2000 characters')
+    if not isinstance(payload['goal'], str) or not 3 <= len(payload['goal'].strip()) <= 20000:
+        raise ValueError('goal must be 3..20000 characters')
     if payload.get('engine') not in ('godot4', 'unity', 'unreal'):
         raise ValueError('engine must be godot4, unity or unreal')
     if payload.get('allow_external_model') is not True:

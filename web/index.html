@@ -45,7 +45,8 @@
 </section>
 <section id="engineer" class="view" aria-label="Инженер"><div class="pagehead"><div><div class="eyebrow">АВТОНОМНЫЙ ИНЖЕНЕР · LEVEL 3</div><h1>Инженер</h1><p>Единый цикл: требования → архитектура → план задач → код с тестами → диагностика → проверки → сборка. Все шаги агентов видны ниже.</p></div></div>
 <div class="card"><div class="card-title">Новая задача</div>
-<label>Цель проекта<textarea id="engGoal" class="dev-prompt" maxlength="2000" placeholder="Например: интернет-магазин с каталогом, корзиной, заказами и тестами"></textarea></label>
+<label>Цель проекта <small>до 20 000 символов — длинное ТЗ разбивается на части автоматически</small><textarea id="engGoal" class="dev-prompt goal-input" maxlength="20000" placeholder="Например: интернет-магазин с каталогом, корзиной, заказами и тестами. Можно вставить полное техническое задание: разделы, требования, ограничения." aria-describedby="engGoalCount"></textarea></label>
+<div class="char-row"><span id="engGoalCount" class="char-count" role="status">0 / 20 000</span><span class="hint">Черновик сохраняется на этом устройстве</span></div>
 <label>Идентификатор проекта <small>необязательно — продолжение с памятью решений</small><input id="engProject" maxlength="64" placeholder="my-shop"></label>
 <label>Сборка<select id="engBuild"><option value="auto">авто по стеку</option><option value="web_static">веб/PWA</option><option value="docker_context">docker-контекст</option><option value="godot_pc">Godot (PC)</option><option value="android_context">Android-контекст</option><option value="unity_build">Unity (исходники)</option><option value="roblox_build">Roblox (исходники)</option></select></label>
 <label>Проверка сайта браузером <small>только публичный URL; необязательно</small><input id="engWebcheck" type="url" placeholder="https://example.com"></label>

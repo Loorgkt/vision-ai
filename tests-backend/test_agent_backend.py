@@ -59,7 +59,7 @@ def test_agent_run_requires_explicit_external_model_consent(tmp_path):
         {'goal': 'demo', 'allow_external_model': False},
         {'goal': 'demo', 'allow_external_model': 'true'},
         {'goal': '', 'allow_external_model': True},
-        {'goal': 'x' * 5001, 'allow_external_model': True},
+        {'goal': 'x' * 20001, 'allow_external_model': True},
     ):
         with pytest.raises(ValueError):
             store.submit(payload, kind='agent_run')

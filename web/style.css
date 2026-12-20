@@ -19,3 +19,11 @@
 .auto-review{gap:16px;padding:13px;border:1px solid #354561;border-radius:12px;color:#d1dbed;font-size:13px}.auto-review input{flex-shrink:0}
 
 .key-status{padding:11px 12px;border:1px solid #3d5571;background:#15263b;color:#bce6d8;border-radius:10px;font-size:13px;line-height:1.5;overflow-wrap:anywhere}
+
+/* Background Job Engine / long goal input */
+.goal-input{font-size:16px;min-height:220px;line-height:1.45;resize:vertical;width:100%;box-sizing:border-box}
+.char-row{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;margin-top:2px}
+.char-count{font-size:12px;color:var(--muted,#666);font-variant-numeric:tabular-nums}
+.char-count.warn{color:#b45309}
+.char-count.over{color:#b91c1c;font-weight:600}
+@media(max-width:480px){.goal-input{min-height:180px}}
