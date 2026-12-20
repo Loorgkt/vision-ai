@@ -21,6 +21,7 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 import uuid
 import urllib.error
 import urllib.request
@@ -36,6 +37,11 @@ try:
 except ImportError:  # tests load this file by path; keep the sibling importable
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import background_jobs as bjobs
+try:
+    import preflight
+except ImportError:  # tests load this file by path; keep the sibling importable
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import preflight
 
 TERMINAL = {'done', 'failed', 'cancelled'}
 
@@ -205,8 +211,12 @@ def validate_autonomous_run(payload):
         raise ValueError('Unexpected autonomous_run fields')
     if payload.get('files') is not None:
         validate_project({'files': payload['files']})
-    if payload.get('project_id') is not None and not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', str(payload['project_id'])):
-        raise ValueError('project_id must be 1..64 chars of [A-Za-z0-9._-]')
+    if payload.get('project_id') is not None:
+        pid = str(payload['project_id']).strip().lower()
+        if not re.fullmatch(r'[a-z0-9._-]{1,64}', pid):
+            raise ValueError('project_id: только строчные латинские буквы, цифры, '
+                             'дефис, подчёркивание и точка (1..64 символов)')
+        payload['project_id'] = pid
     if payload.get('parallel') is not None and (not isinstance(payload['parallel'], int) or not 1 <= payload['parallel'] <= 3):
         raise ValueError('parallel must be 1..3')
     if payload.get('memory_root') is not None and not isinstance(payload['memory_root'], str):
@@ -556,7 +566,8 @@ class Store:
             if not row or row['state'] != 'running':
                 return
             state = 'cancelled' if row['cancel_requested'] else ('failed' if error else 'done')
-            data = json.dumps(result, ensure_ascii=False) if result is not None and state == 'done' else None
+            data = json.dumps(result, ensure_ascii=False) \
+                if result is not None and state != 'cancelled' else None
             db.execute('UPDATE jobs SET state=?, result=?, error=?, updated=? WHERE id=?', (state, data, str(error)[:300] if error and state == 'failed' else None, time.time(), jobid))
             bjobs.record_event(db, jobid, 'completed' if state == 'done' else state,
                                {'error': str(error)[:200]} if error and state != 'done' else None)
@@ -606,6 +617,35 @@ class Worker:
     def stop(self):
         self.halt.set()
         if self.thread.ident is not None: self.thread.join(timeout=3)
+    def _last_started_phase(self, jobid):
+        """The phase that was actually running when the job crashed."""
+        try:
+            with self.store.connect() as db:
+                rows = db.execute("SELECT data FROM job_events WHERE job_id=? AND kind='phase' "
+                                  "ORDER BY id DESC LIMIT 60", (jobid,)).fetchall()
+        except Exception:
+            return None
+        for row in rows:
+            try:
+                data = json.loads(row['data'] or '{}')
+            except Exception:
+                continue
+            if data.get('started') and data.get('phase'):
+                return data['phase']
+        return None
+
+    def _save_traceback(self, jobid, text):
+        """Full traceback on the server (never shown raw to the user)."""
+        try:
+            log_dir = Path(self.store.directory) / 'logs'
+            log_dir.mkdir(parents=True, exist_ok=True)
+            path = log_dir / ('%s.log' % jobid)
+            with open(path, 'a') as fh:
+                fh.write('--- %s ---\n%s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), text))
+            return str(path)
+        except Exception:
+            return None
+
     def loop(self):
         while not self.halt.is_set():
             item = self.store.claim()
@@ -701,6 +741,17 @@ class Worker:
                         except Exception:
                             pass
 
+                    pre = preflight.run_preflight(
+                        self.store, gw_factory,
+                        load_autonomous=lambda: auton,
+                        load_tools=load_tools_module,
+                        worker_alive=lambda: self.thread.is_alive())
+                    passed = len([c for c in pre['checks'] if c['ok']])
+                    journal_sink({'step': 0, 'phase': 'start', 't_ms': pre['ms'],
+                                  'detail': 'preflight: %d/%d проверок пройдено' % (passed, len(pre['checks'])),
+                                  'checks': [{'check': c['check'], 'ok': c['ok']} for c in pre['checks']]})
+                    if not pre['ok']:
+                        raise preflight.PreflightError(preflight.format_failures(pre['checks']))
                     result = auton.run_autonomous(
                         payload['goal'], payload, gw_factory(),
                         Path(self.store.directory) / 'autonomous' / jobid,
@@ -748,7 +799,31 @@ class Worker:
                         continue
                 except Exception:
                     pass
-                self.store.finish(jobid, error=error)
+                # Automatic diagnostics: full traceback on the server, the phase
+                # that was running, error type and cause. The job NEVER ends as a
+                # bare error string — the result carries the diagnostic report.
+                traceback_text = traceback.format_exc()
+                phase = self._last_started_phase(jobid)
+                log_path = self._save_traceback(jobid, traceback_text)
+                diagnostic = {
+                    'ok': False, 'files': [], 'status_counts': {'unverified': 1},
+                    'failed_phase': phase, 'error': str(error)[:200],
+                    'diagnostics': {
+                        'error_type': type(error).__name__,
+                        'cause': str(error)[:200],
+                        'traceback_tail': traceback_text[-600:],
+                        'traceback_log': log_path},
+                    'journal': []}
+                try:
+                    with self.store.connect() as db:
+                        bjobs.record_event(db, jobid, 'phase',
+                                           {'phase': phase or 'start', 'step': 0,
+                                            'detail': 'сбой: %s' % str(error)[:120],
+                                            'ok': False, 'failed_phase': phase,
+                                            'error_type': type(error).__name__})
+                except Exception:
+                    pass
+                self.store.finish(jobid, result=diagnostic, error=error)
 
     def run_studio(self, jobid, payload):
         # Creator build with REAL checks in RestrictedExecutor (trusted mode).

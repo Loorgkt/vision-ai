@@ -95,7 +95,8 @@ def test_dead_provider_yields_structured_result_not_a_crash(tmp_path):
                                {'goal': 'Build a notes app', 'allow_external_model': True},
                                StormGateway(), tmp_path)
     assert out['ok'] is False
-    assert out['failed_phase'] == 'design'
+    assert out['failed_phase'] == 'requirements'  # the failing stage is recorded
+    assert out.get('error_type') == 'RuntimeError'
     assert out['status_counts'] == {'unverified': 1}
     assert out['journal'], 'failures must be journaled'
     assert '429' in out['error']

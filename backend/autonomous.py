@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+import traceback
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -48,6 +49,28 @@ import web_control  # noqa: E402
 
 BUILD_KINDS = ('auto',) + builders.KINDS
 GAME_KINDS = ('godot_pc', 'unity_build', 'roblox_build')
+
+
+class _NoMemory:
+    """Stand-in used when Project Memory storage is unavailable: the run
+    continues and journals the degradation instead of crashing (and never
+    pretends the data was saved)."""
+    def resume_context(self, project_id, limit=60):
+        return ''
+    def decisions(self, project_id):
+        return []
+    def checkpoints(self, project_id):
+        return []
+    def runs(self, project_id):
+        return []
+    def record_decisions(self, project_id, entries):
+        return None
+    def record_run(self, project_id, summary):
+        return None
+    def record_version(self, project_id, files, note=''):
+        return None
+    def checkpoint(self, project_id, name, files, board=None, note=''):
+        return None
 
 
 class AutonomousError(Exception):
@@ -135,15 +158,25 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     if build_kind not in BUILD_KINDS:
         raise AutonomousError('unknown build_kind %r' % (build_kind,))
     project_id = options.get('project_id')
-    if project_id is not None and (not isinstance(project_id, str) or not 1 <= len(project_id) <= 64):
-        raise AutonomousError('invalid project_id')
+    if project_id is not None:
+        if not isinstance(project_id, str):
+            raise AutonomousError('project_id must be a string')
+        project_id = project_id.strip().lower()
+        if not 1 <= len(project_id) <= 64 \
+                or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789-_.' for c in project_id):
+            raise AutonomousError('project_id: только строчные латинские буквы, цифры, '
+                                  'дефис, подчёркивание и точка (1..64 символов)')
     workers = options.get('parallel', 1)
     if not isinstance(workers, int) or not 1 <= workers <= coordinator.MAX_WORKERS:
         raise AutonomousError('parallel must be 1..%d' % coordinator.MAX_WORKERS)
 
     journal = Journal(sink=event_sink)
     work_root = Path(work_root)
-    memory = project_memory.ProjectMemory(options.get('memory_root') or work_root / 'memory')
+    try:
+        memory = project_memory.ProjectMemory(options.get('memory_root') or work_root / 'memory')
+    except Exception as error:
+        journal.add('memory', 'memory unavailable: %s' % str(error)[:120], ok=False)
+        memory = _NoMemory()
     log = intelligence.DecisionLog()
     journal.add('start', 'goal accepted', goal=goal[:120], project_id=project_id)
 
@@ -166,7 +199,12 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         except Exception as error:
             journal.add('understand', 'analysis failed: %s' % str(error)[:120], ok=False)
 
-    resume = memory.resume_context(project_id) if project_id else ''
+    resume = ''
+    if project_id:
+        try:
+            resume = memory.resume_context(project_id)
+        except Exception as error:
+            journal.add('memory', 'resume failed: %s' % str(error)[:120], ok=False)
     if resume:
         journal.add('memory', 'resume context loaded')
 
@@ -175,6 +213,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     # A dead provider must yield a STRUCTURED, auditable result — never an
     # unhandled exception (surfaced by the final validation run).
     requirements = {}
+    phase_cursor = 'requirements'
     try:
         if split['split']:
             per_part = []
@@ -187,6 +226,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         journal.add('requirements', 'requirements analyzed',
                     functional=len(requirements['functional']),
                     risks=len(requirements['risks']), model=requirements.get('model'))
+        phase_cursor = 'architecture'
         journal.mark_start('architecture', 'проектирование архитектуры')
         goal_view = req_split.digest(split) if split['split'] else goal
         design = intelligence.design_architecture(goal_view, requirements, gateway,
@@ -195,16 +235,18 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                     components=[c['name'] for c in design['components']],
                     choices=[c['chosen'] for c in design['technology_choices']],
                     model=design.get('model'))
+        phase_cursor = 'design-review'
         review = intelligence.self_check_design(goal_view, requirements, design, gateway)
         journal.add('design-review', 'review verdict: %s' % review['verdict'],
                     issues=review['issues'][:5], model=review.get('model'))
         if review['verdict'] == 'revise' and review['issues']:
+            phase_cursor = 'design'
             design = intelligence.refine_design(goal_view, requirements, design, review, gateway)
             journal.add('architecture', 'design refined after review',
                         components=[c['name'] for c in design['components']],
                         model=design.get('model'))
     except Exception as error:
-        journal.add('design', 'design phase failed: %s' % str(error)[:160], ok=False)
+        journal.add(phase_cursor, '%s failed: %s' % (phase_cursor, str(error)[:160]), ok=False)
         out = {
             'ok': False, 'files': [], 'status_counts': {'unverified': 1}, 'verify': {},
             'quality': {}, 'engine_checks': {}, 'diagnostics': [], 'artifact': None,
@@ -214,7 +256,9 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'goal_parts': [pt['title'] for pt in split['parts']] if split['split'] else [],
             'decision_log': log.entries(),
             'journal': list(journal.entries),
-            'failed_phase': 'design', 'error': str(error)[:200],
+            'failed_phase': phase_cursor, 'error': str(error)[:200],
+            'error_type': type(error).__name__,
+            'traceback_tail': traceback.format_exc()[-600:],
         }
         if project_id:
             out['memory'] = {'decisions': memory.decisions(project_id),
@@ -225,7 +269,10 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     journal.mark_start('coordinator', 'составление плана и распределение задач')
     log.from_design(design)
     if project_id:
-        memory.record_decisions(project_id, log.entries())
+        try:
+            memory.record_decisions(project_id, log.entries())
+        except Exception as error:
+            journal.add('memory', 'decisions save failed: %s' % str(error)[:120], ok=False)
 
     # ---- 4) component split + conflict pre-check ----
     components = coordinator.split_components(
@@ -286,6 +333,8 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'decision_log': log.entries(),
             'journal': list(journal.entries),
             'failed_phase': 'plan-engine', 'error': str(error)[:200],
+            'error_type': type(error).__name__,
+            'traceback_tail': traceback.format_exc()[-600:],
         }
         if project_id:
             out['memory'] = {'decisions': memory.decisions(project_id),
@@ -297,6 +346,14 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                     **{k: v for k, v in event.items() if k not in ('phase', 'task')})
     journal.add('plan-engine', 'execution finished',
                 status_counts=state.get('status_counts'), all_done=state.get('all_done'))
+    if project_id:
+        try:
+            memory.checkpoint(project_id, 'plan-engine-%d' % int(time.time()),
+                              state.get('files') or [], board=state.get('board'),
+                              note='checkpoint после создания файлов')
+            journal.add('memory', 'checkpoint after plan-engine saved')
+        except Exception as error:
+            journal.add('memory', 'checkpoint failed: %s' % str(error)[:120], ok=False)
 
     journal.mark_start('diagnostics', 'поиск и исправление ошибок')
     # ---- 7) diagnostics second wave for failed tasks ----

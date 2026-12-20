@@ -202,7 +202,7 @@
     if (!$('engConsentModel').checked) { status('Нужно согласие на отправку цели внешней модели.'); return; }
     var opts = { build_kind: $('engBuild').value };
     var pid = $('engProject').value.trim();
-    if (pid) opts.project_id = pid.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 64);
+    if (pid) opts.project_id = pid.replace(/[^a-zA-Z0-9._-]/g, '').toLowerCase().slice(0, 64);
     var web = $('engWebcheck').value.trim();
     if (web) opts.webcheck_url = web;
     submitting = true;

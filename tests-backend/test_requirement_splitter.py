@@ -203,3 +203,22 @@ def test_journal_streams_live_events_including_plan_engine():
     # mark_start entries stay out of the result journal
     assert not any(e.get('started') for e in result['journal'])
     assert result['ok'] is True
+
+
+def test_checkpoint_save_failure_is_journaled_not_fatal(monkeypatch):
+    """A Project Memory write error degrades with a journal note — the run
+    itself still completes and never pretends the checkpoint was saved."""
+    def boom(self, *a, **k):
+        raise OSError('disk full')
+    monkeypatch.setattr(autonomous.project_memory.ProjectMemory, 'checkpoint', boom)
+    gw = tc.Fake({'architect': [REQ_A, DESIGN] + [BOARD] * 6,
+                  'reviewer': [REVIEW],
+                  'developer': [T1, T2] + [T1, T2] * 2})
+    result = autonomous.run_autonomous(
+        'Build a tiny calculator: a calc module with unit tests and an index.html page',
+        {'allow_external_model': True, 'allow_trusted_execution': True,
+         'memory_root': '/tmp/qg_memory', 'project_id': 'demo-project'},
+        gw, Path('/tmp/qg_run') / 'cp',
+        executor_factory=executor_factory)
+    assert result['ok'] is True
+    assert any('checkpoint failed' in str(e.get('detail')) for e in result['journal']),         'the save failure must be visible in the journal'

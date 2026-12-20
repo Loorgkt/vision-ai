@@ -141,16 +141,32 @@
     var left = diag.length - fixed;
     var build = r.build || {};
     var engine = r.engine_checks || {};
-    var statusText = rec.status === 'completed' && r.ok
+    var statusText = (rec.status === 'completed' && r.ok)
       ? 'успешно завершён'
-      : (files.length ? 'завершён с ограничениями' : 'не завершён');
+      : (rec.status === 'completed' && files.length ? 'завершён с ограничениями' : 'не завершён');
     var req = r.requirements || {};
     var lines = [];
     lines.push(['Статус результата', statusText]);
-    if (r.failed_phase || r.error) {
-      lines.push(['Сбой цикла', 'фаза: ' + (r.failed_phase || '—') + ', ошибка: ' + String(r.error || '—')]);
+    var failPhase = r.failed_phase || (r.diagnostics && r.diagnostics.failed_phase) || '—';
+    var failError = r.error || rec.error;
+    var failType = r.error_type || (r.diagnostics && r.diagnostics.error_type);
+    if (failPhase !== '—' || failError) {
+      lines.push(['Сбой цикла', 'фаза: ' + failPhase + ', ошибка: ' + String(failError || '—') +
+        (failType ? ', тип: ' + failType : '')]);
     }
-    lines.push(['Что просил пользователь', String(r.goal_original || '').slice(0, 1500)]);
+    if (r.diagnostics && (r.diagnostics.traceback_tail || r.diagnostics.traceback_log)) {
+      lines.push(['Диагностика (сохранена на сервере)',
+        (r.diagnostics.cause ? 'причина: ' + r.diagnostics.cause + '\n' : '') +
+        (r.diagnostics.traceback_log ? 'лог: ' + r.diagnostics.traceback_log + '\n' : '') +
+        String(r.diagnostics.traceback_tail || '').slice(-400)]);
+    }
+    var goalText = String(r.goal_original || '');
+    if (!goalText) {
+      (rec.events || []).forEach(function (e) {
+        if (!goalText && e.data && e.data.goal) goalText = String(e.data.goal);
+      });
+    }
+    lines.push(['Что просил пользователь', goalText.slice(0, 1500)]);
     lines.push(['Реализованные функции', (req.functional || []).map(function (f) { return '• ' + f; }).join('\n') || '—']);
     lines.push(['Созданные файлы', files.map(function (f) { return '• ' + f.path + ' (' + String(f.content || '').split('\n').length + ' строк)'; }).join('\n') || '—']);
     lines.push(['Тесты', 'пройдено: ' + tests.pass + ', провалено: ' + tests.fail]);
@@ -162,7 +178,8 @@
       '• зелёных проверок: ' + Object.keys(verify).reduce(function (n, k) {
         return n + (verify[k] || []).filter(function (o) { return o.ok === true; }).length; }, 0)]);
     lines.push(['Оставшиеся ограничения',
-      [].concat(build.refusals || [], engine.refusal ? [engine.refusal] : [], r.blocked ? [String(r.blocked)] : []).map(function (x) { return '• ' + x; }).join('\n') || 'не выявлено']);
+      [].concat(build.refusals || [], engine.refusal ? [engine.refusal] : [], r.blocked ? [String(r.blocked)] : []).map(function (x) { return '• ' + x; }).join('\n') ||
+      (statusText === 'успешно завершён' ? 'не выявлено' : '— (задача не выполнена, причина — в строке «Сбой цикла»)')]);
     lines.push(['Путь к проекту', 'Артефакт: ' + (build.artifact ? build.artifact.name : '—') + ' (скачивается из результата задачи)\nСборка: ' + (r.build_kind || 'auto') + '. Запуск: распакуйте артефакт или откройте файлы задачи кнопкой ниже.']);
     box.innerHTML = '<h3>Итоговый отчёт</h3>';
     lines.forEach(function (pair) {
