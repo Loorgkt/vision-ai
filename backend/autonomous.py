@@ -152,6 +152,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     # ---- 1..3) requirements, architecture, self-check ----
     # A dead provider must yield a STRUCTURED, auditable result — never an
     # unhandled exception (surfaced by the final validation run).
+    requirements = {}
     try:
         if split['split']:
             per_part = []
@@ -185,6 +186,9 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'ok': False, 'files': [], 'status_counts': {'unverified': 1}, 'verify': {},
             'quality': {}, 'engine_checks': {}, 'diagnostics': [], 'artifact': None,
             'board': {'goal': goal, 'tasks': [], 'parallel': False},
+            'requirements': requirements,
+            'goal_original': goal,
+            'goal_parts': [pt['title'] for pt in split['parts']] if split['split'] else [],
             'decision_log': log.entries(),
             'journal': list(journal.entries),
             'failed_phase': 'design', 'error': str(error)[:200],
@@ -250,6 +254,9 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             'ok': False, 'files': [], 'status_counts': {'unverified': 1}, 'verify': {},
             'quality': {}, 'engine_checks': {}, 'diagnostics': [], 'artifact': None,
             'board': {'goal': goal, 'tasks': [], 'parallel': False},
+            'requirements': requirements, 'design': design, 'review': review,
+            'goal_original': goal,
+            'goal_parts': [pt['title'] for pt in split['parts']] if split['split'] else [],
             'decision_log': log.entries(),
             'journal': list(journal.entries),
             'failed_phase': 'plan-engine', 'error': str(error)[:200],
