@@ -1074,3 +1074,22 @@ def test_design_roles_get_long_call_timeout():
     assert gw._call_timeout('architect') == gw.timeout * 2
     assert gw._call_timeout('reviewer') == gw.timeout * 2
     assert gw._call_timeout('developer') == gw.timeout * 2
+
+
+def test_s27_directory_path_in_board_gets_corrective_retry(monkeypatch, tmp_path):
+    """S27: the planner emits a directory-like file path ('src/'); the board
+    validator rejects it and the corrective retry feeds the message back —
+    the regenerated board completes the project (live job a000e7cf class)."""
+    board_bad = {'kind': 'plan_board', 'tasks': [
+        {'id': 't_calc', 'title': 'calculator core', 'deps': [],
+         'files': ['src/'], 'verify': []},
+        {'id': 't_app', 'title': 'app entry', 'deps': ['t_calc'],
+         'files': ['app.py', 'test_app.py'], 'verify': []}]}
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, board_bad, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CALC_FILES, APP_FILES],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    assert job['result']['ok'] is True
+    assert generation_tasks_called().count('t_calc') == 1

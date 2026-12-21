@@ -292,3 +292,17 @@ def test_generation_prompt_has_no_copyable_import_example():
     source = Path(planning_mod.__file__).read_text(encoding='utf-8')
     assert 'task_manager.storage' not in source        # no copyable example left
     assert 'never invent package names' in source      # flat-layout guidance kept
+
+
+def test_directory_like_file_paths_rejected():
+    """A manifest entry must be a CONCRETE file: 'src/' can never be generated
+    (live job a000e7cf died on exactly this) -> corrective retry for the
+    architect, not a doomed generate round."""
+    board = {'tasks': [
+        {'id': 't1', 'title': 'core', 'deps': [], 'files': ['src/'], 'verify': []}]}
+    with pytest.raises(planning.PlanningError) as exc:
+        planning.normalize_board(board)
+    assert 'CONCRETE' in str(exc.value)
+    board['tasks'][0]['files'] = ['src/core.py']
+    ok = planning.normalize_board(board)
+    assert ok['tasks'][0]['files'] == ['src/core.py']

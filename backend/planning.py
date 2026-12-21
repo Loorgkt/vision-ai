@@ -46,8 +46,13 @@ PATH_RE = re.compile(r'^[A-Za-z0-9_./-]{1,160}$')
 
 
 def _valid_path(p):
+    # a manifest entry must name a FILE: directories ('src/', 'src') can never
+    # be produced by generation (live job a000e7cf: task files=['src/'] made
+    # every generate round fail with 'Generate exactly these files: src/')
     return (isinstance(p, str) and PATH_RE.fullmatch(p) and not p.startswith('/')
-            and '..' not in p.split('/'))
+            and '..' not in p.split('/') and not p.endswith('/')
+            and p.split('/')[-1] not in ('', '.', '..')
+            and not p.split('/')[-1].endswith('.'))
 
 
 def normalize_board(data):
@@ -79,9 +84,10 @@ def normalize_board(data):
         # call_validated corrective retry feeds this message back to the model).
         bad = [str(p)[:60] for p in files if not isinstance(p, str) or not _valid_path(p)]
         if bad:
-            raise PlanningError('task %s: invalid file path(s) %s — fix the manifest '
-                                '(absolute paths, spaces, backslashes or ".." are not '
-                                'allowed)' % (tid, bad[:4]))
+            raise PlanningError('task %s: invalid file path(s) %s — declare CONCRETE '
+                                'files (e.g. src/app.py), never directories or partial '
+                                'paths; absolute paths, spaces, backslashes or ".." '
+                                'are not allowed' % (tid, bad[:4]))
         if not files:
             raise PlanningError('task %s: the file manifest is empty — every task must '
                                 'declare the files it produces' % tid)
