@@ -280,3 +280,15 @@ def test_checkpoint_key_survives_volatile_context(tmp_path):
     assert restored['repair_history'][0]['task'] == 't1'
     # without a stable key the volatile goal must NOT match (old behavior)
     assert executor._load_run_checkpoint(str(ckpt), 'goal + volatile v2') is None
+
+
+def test_generation_prompt_has_no_copyable_import_example():
+    """Регрессия живого провала (задача 79af0291): модель копировала пример
+    импорта из промпта дословно (from task_manager.storage import x) в код,
+    и реальные тесты падали. Пример должен быть явно-фиктивным и запрещённым
+    к копированию."""
+    import planning as planning_mod
+    from pathlib import Path
+    source = Path(planning_mod.__file__).read_text(encoding='utf-8')
+    assert 'task_manager.storage' not in source        # no copyable example left
+    assert 'NEVER write it literally' in source        # explicit prohibition kept

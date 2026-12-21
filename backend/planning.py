@@ -399,11 +399,15 @@ class PlanExecutor:
         small_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY '
                         'the files requested in "generate_only", consistent with "files_done". '
                         'Hermetic tests (tempfile, port 0). No secrets; never claim tests ran. '
-                        'Every import uses the FULL package path (from task_manager.storage import x). '
+                        'Every import uses the FULL package path of a module THIS project defines '
+                        '(placeholder example shape only, NEVER write it literally: '
+                        'from your_package.module import name). Never copy example text into code. '
                         'Plain JSON escaping; keep each file under 250 lines.')
         batch_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY '
                         'the files in "generate_only" — exactly those paths, complete contents. '
-                        'Every import uses the FULL package path (from task_manager.storage import x). '
+                        'Every import uses the FULL package path of a module THIS project defines '
+                        '(placeholder example shape only, NEVER write it literally: '
+                        'from your_package.module import name). Never copy example text into code. '
                         'Plain JSON escaping; keep each file under 250 lines.')
         files, model = aw.fill_files(
             lambda role, system, user, validate: self._validated(role, system, user, validate),
