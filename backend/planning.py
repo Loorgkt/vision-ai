@@ -38,6 +38,33 @@ def _is_transient_model_error(error):
 
 
 MAX_TASKS = 50
+_DEPS_CACHE = {}          # requirements-hash -> (ok, note); one install per content
+DEPS_INSTALL_TIMEOUT = 180
+
+
+def install_dependencies(requirements_text):
+    """Bounded real install of a Python requirements.txt (stage 7).
+    Returns (ok, note). Honest failure — never silently skipped or faked.
+    Cached per content so repeated verify passes do not re-install."""
+    import hashlib, subprocess, tempfile
+    key = hashlib.sha1(str(requirements_text).encode('utf-8')).hexdigest()[:16]
+    if key in _DEPS_CACHE:
+        return _DEPS_CACHE[key]
+    tmp = Path(tempfile.mkdtemp(prefix='plan_deps_'))
+    (tmp / 'requirements.txt').write_text(str(requirements_text), encoding='utf-8')
+    try:
+        proc = subprocess.run(
+            [sys.executable, '-m', 'pip', 'install', '--quiet',
+             '--disable-pip-version-check', '-r', str(tmp / 'requirements.txt')],
+            capture_output=True, text=True, timeout=DEPS_INSTALL_TIMEOUT)
+        note = '' if proc.returncode == 0 else (proc.stderr or proc.stdout or '')[-300:]
+        result = (proc.returncode == 0, note)
+    except subprocess.TimeoutExpired:
+        result = (False, 'установка зависимостей не уложилась в %ds' % DEPS_INSTALL_TIMEOUT)
+    except Exception as error:
+        result = (False, str(error)[:200])
+    _DEPS_CACHE[key] = result
+    return result
 MAX_REPAIRS_PER_TASK = 2
 MODEL_RETRY_ATTEMPTS = 4       # in-process transient retries per model call
 transient_sleep = time.sleep   # seam: tests replace it to stay fast
@@ -203,6 +230,14 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                                            'not passed'})
                 continue
             import tempfile
+            req = by_path.get('requirements.txt')
+            if req:
+                dep_ok, dep_note = install_dependencies(req)
+                if not dep_ok:
+                    outcomes.append({'spec': spec, 'ok': False, 'status': 'blocked',
+                                     'detail': 'зависимости не установлены — тесты не '
+                                               'запускались: %s' % dep_note})
+                    continue
             project_dir = Path(tempfile.mkdtemp(prefix='plan_verify_'))
             for f in files:
                 target = project_dir / f['path']
@@ -362,6 +397,8 @@ class PlanExecutor:
 
     def _save_run_checkpoint(self, checkpoint_path, goal, board, accumulated,
                              key=None, verify=None, repair_history=None):
+        """Atomic checkpoint. Returns False on failure (the caller must NOT
+        stay silent about it — silent best-effort hid no-progress loops)."""
         try:
             path = Path(checkpoint_path)
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -373,8 +410,9 @@ class PlanExecutor:
                                       ensure_ascii=False),
                            encoding='utf-8')
             tmp.replace(path)
+            return True
         except Exception:
-            pass  # checkpointing is best-effort and never breaks the run
+            return False
 
     def _validated(self, role, system, user, validator):
         # bounded retries with exponential backoff: the free provider has 429
@@ -414,6 +452,33 @@ class PlanExecutor:
 
     def _generate_task_files(self, goal, board, task, accumulated):
         manifest = task['files']
+        # batch progress checkpoint: batches already generated survive a
+        # 429/timeout mid-task — without it every retry redid the whole task
+        # (no-progress loops on big manifests; 'returns to file generation')
+        progress_path = self.work_root / ('batch-progress-%s.json' % task['id'])
+        existing = []
+        try:
+            if progress_path.exists():
+                saved = json.loads(progress_path.read_text(encoding='utf-8'))
+                wanted = set(manifest)
+                existing = [dict(f) for f in (saved or [])
+                            if isinstance(f, dict) and f.get('path') in wanted
+                            and isinstance(f.get('content'), str)]
+        except Exception:
+            existing = []
+        if existing:
+            self.last_batch_restored = [f['path'] for f in existing]
+        else:
+            self.last_batch_restored = []
+
+        def on_batch(files):
+            try:
+                tmp = progress_path.with_suffix('.tmp')
+                tmp.write_text(json.dumps(files, ensure_ascii=False),
+                               encoding='utf-8')
+                tmp.replace(progress_path)
+            except Exception:
+                pass  # best-effort side checkpoint
         plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
                      'current_task': task['id']}
         knowledge = kn.knowledge_context('%s %s %s' % (goal, task.get('title', ''),
@@ -436,10 +501,14 @@ class PlanExecutor:
                         'Plain JSON escaping; keep each file under 250 lines.')
         files, model = aw.fill_files(
             lambda role, system, user, validate: self._validated(role, system, user, validate),
-            goal + ('\n\n' + knowledge if knowledge else ''), plan_view, manifest, [],
+            goal + ('\n\n' + knowledge if knowledge else ''), plan_view, manifest, existing,
             small_prompt, batch_prompt,
             aw.validate_files, validate_batch=lambda lst: aw.validate_files(lst),
-            max_batch=2, batch_always=True)
+            max_batch=2, batch_always=True, on_batch=on_batch)
+        try:
+            progress_path.unlink()
+        except OSError:
+            pass
         return files, model
 
     def _repair_task_files(self, goal, board, task, accumulated, outcomes):
@@ -475,7 +544,21 @@ class PlanExecutor:
         cancel_check = cancel_check or getattr(self, 'cancel_check', None)
 
         def emit(entry):
-            """Record an execution event and stream it live (Project Journal)."""
+            """Record an execution event and stream it live (Project Journal).
+            Every event carries 'step' and a human-readable 'detail' — raw
+            events used to render as 'undefined' in the UI (job journals)."""
+            entry.setdefault('step', len(events) + 1)
+            if 'detail' not in entry:
+                bits = [str(entry.get('phase') or '')]
+                if entry.get('task'):
+                    bits.append(str(entry['task']))
+                for key in ('files', 'failed', 'error', 'dropped', 'after',
+                            'tasks', 'done', 'checks', 'model'):
+                    val = entry.get(key)
+                    if val not in (None, [], ''):
+                        bits.append('%s=%s' % (key, ','.join(str(v) for v in val[:6])
+                                               if isinstance(val, (list, tuple)) else val))
+                entry['detail'] = ' '.join(bits)[:300]
             events.append(entry)
             if event_sink is not None:
                 try:
@@ -504,14 +587,18 @@ class PlanExecutor:
                     t['status'] = 'pending'
         accumulated = [dict(f) for f in (accumulated if restored is not None else (files or []))]
         have = {f['path'] for f in accumulated}
-        verify_log = {}
+        verify_log = dict(restored.get('verify') or {}) if restored is not None else {}
         failed_ids = set()
 
         def save_checkpoint():
             if checkpoint_path is not None:
-                self._save_run_checkpoint(checkpoint_path, goal, board, accumulated,
-                                          key=checkpoint_key, verify=verify_log,
-                                          repair_history=list(self.repair_history))
+                ok = self._save_run_checkpoint(checkpoint_path, goal, board, accumulated,
+                                               key=checkpoint_key, verify=verify_log,
+                                               repair_history=list(self.repair_history))
+                if not ok:
+                    emit({'phase': 'checkpoint', 'ok': False,
+                          'error': 'чекпоинт не сохранён — прогресс может быть '
+                                   'потерян при сбое'})
 
         for _ in range(MAX_TASKS * 2):
             if cancel_check is not None and cancel_check():

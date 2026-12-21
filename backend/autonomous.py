@@ -150,7 +150,9 @@ def _cleanup_cycle_ckpt(work_root):
 
 
 def _save_cycle_ckpt(work_root, goal, stages, artifacts):
-    """Atomic stage checkpoint: a crash resumes from the last CONFIRMED stage."""
+    """Atomic stage checkpoint: a crash resumes from the last CONFIRMED stage.
+    Returns False on failure — the caller reports it instead of staying silent
+    (silent failures caused full re-runs with zero visible progress)."""
     try:
         path = Path(work_root) / CYCLE_CHECKPOINT
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,8 +161,36 @@ def _save_cycle_ckpt(work_root, goal, stages, artifacts):
                                    'artifacts': artifacts}, ensure_ascii=False),
                        encoding='utf-8')
         tmp.replace(path)
+        return True
     except Exception:
-        pass  # best-effort: checkpointing never breaks the run
+        return False
+
+
+def materialize_files(work_root, files):
+    """Write the generated project to work_root/files/ as REAL files before the
+    checkpoint is cleaned up. Closes the loss window where a crash between the
+    run return and the job finish discarded every file (they lived only in the
+    result record and the just-deleted checkpoint)."""
+    root = Path(work_root) / 'files'
+    written = []
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return written
+    for f in files or []:
+        rel = str(f.get('path') or '')
+        if not rel or rel.startswith('/') or '..' in rel.split('/'):
+            continue  # never escape the project root
+        target = root / rel
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(target.suffix + '.tmp')
+            tmp.write_text(str(f.get('content') or ''), encoding='utf-8')
+            tmp.replace(target)
+            written.append(rel)
+        except OSError:
+            continue
+    return written
 
 
 def checkpoint_snapshot(work_root):
@@ -497,7 +527,9 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         if name not in done_stages:
             done_stages.append(name)
         arts.update(extra)
-        _save_cycle_ckpt(work_root, goal, done_stages, arts)
+        if not _save_cycle_ckpt(work_root, goal, done_stages, arts):
+            journal.add('checkpoint', 'чекпоинт этапа %s не сохранён — прогресс '
+                        'может потеряться при сбое' % name, ok=False)
 
     try:
         if 'requirements' in done_stages and isinstance(arts.get('requirements'), dict):
@@ -606,6 +638,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             out['memory'] = {'decisions': memory.decisions(project_id),
                              'checkpoints': memory.checkpoints(project_id),
                              'history': memory.runs(project_id)}
+        materialize_files(work_root, out.get('files') or [])
         _cleanup_cycle_ckpt(work_root)
         return out
 
@@ -688,6 +721,9 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                    verify=state.get('verify'), status_counts=state.get('status_counts'),
                    all_done=state.get('all_done'), blocked=state.get('blocked'),
                    final_tests=state.get('final_tests'))
+        # durable copy IMMEDIATELY after generation: any later crash (diagnostics,
+        # quality, job-finish race) keeps the built files on disk
+        materialize_files(work_root, state.get('files') or [])
     except Exception as error:
         if _is_transient_error(error) or (cancel_check is not None and cancel_check()):
             raise  # 429/524/5xx or cancellation -> pause/retry or stop machinery
@@ -717,11 +753,14 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             out['memory'] = {'decisions': memory.decisions(project_id),
                              'checkpoints': memory.checkpoints(project_id),
                              'history': memory.runs(project_id)}
+        materialize_files(work_root, out.get('files') or [])
         _cleanup_cycle_ckpt(work_root)
         return out
     for event in state.get('events', []):
-        journal.add('plan-engine', '%s %s' % (event.get('phase'), event.get('task') or ''),
-                    **{k: v for k, v in event.items() if k not in ('phase', 'task')})
+        journal.add('plan-engine',
+                    str(event.get('detail') or event.get('phase') or ''),
+                    **{k: v for k, v in event.items()
+                       if k not in ('phase', 'task', 'detail', 'step')})
     journal.add('plan-engine', 'execution finished',
                 status_counts=state.get('status_counts'), all_done=state.get('all_done'))
     if project_id:
@@ -888,6 +927,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
         launch_result=launch_result)
     journal.add('finish', 'cycle complete', ok=ok,
                 mandatory_failures=verdict['mandatory_failures'][:6])
+    materialize_files(work_root, state['files'])
     _cleanup_cycle_ckpt(work_root)
     return {
         'ok': ok, 'board': state['board'], 'files': state['files'],

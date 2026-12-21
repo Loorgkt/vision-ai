@@ -32,7 +32,8 @@
     list.innerHTML = '';
     (journal || []).forEach(function (e) {
       var mark = e.ok === false ? '✗ ' : '· ';
-      list.appendChild(li('#' + e.step + ' [' + e.phase + '] ' + e.detail + (e.model ? ' — ' + e.model : '')));
+      var info = e.detail || [e.task, e.error, e.files && e.files.join(', ')].filter(Boolean).join(' ');
+      list.appendChild(li('#' + (e.step || '·') + ' [' + (e.phase || '?') + '] ' + (info || '') + (e.model ? ' — ' + e.model : '')));
     });
   }
 

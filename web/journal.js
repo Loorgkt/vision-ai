@@ -66,7 +66,11 @@
     if (d.phase === 'verify-late') return 'Повторные тесты (' + d.task + '): ' + (d.ok ? 'пройдены.' : 'провалены.');
     if (d.phase === 'generate-error') return 'Обнаружена ошибка генерации (' + d.task + '): ' + String(d.error || '').slice(0, 90);
     if (d.phase === 'repair') return 'Исправление задачи ' + d.task + '.';
-    return label + ': ' + d.detail + (d.ok === false ? ' [ошибка]' : '');
+    if (d.phase === 'checkpoint-restored') return 'Прогресс восстановлен из контрольной точки: задач ' + (d.tasks || '?') + ', готово ' + (d.done || 0) + '.';
+    if (d.phase === 'replan') return 'План пересмотрен (' + (d.tasks || '?') + ' задач).';
+    if (d.phase === 'checkpoint') return d.ok === false ? 'ОШИБКА сохранения чекпоинта: ' + (d.error || '') : 'Чекпоинт сохранён.';
+    var info = d.detail || [d.task, d.error, d.files && d.files.join(', ')].filter(Boolean).join(' ');
+    return label + ': ' + (info || 'выполнено') + (d.ok === false ? ' [ошибка]' : '');
   }
 
   function stageState(stage, events, jobDone) {

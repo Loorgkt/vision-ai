@@ -23,6 +23,7 @@ str -> raw text, Exception instance -> raised); the last item repeats.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -1209,3 +1210,195 @@ def test_s30_429_mid_batch_leaves_no_manifest_drift(monkeypatch, tmp_path):
     events = store.events(jid, limit=2000)
     assert any(e.get('kind') == 'paused' for e in events)
     assert any(e.get('kind') == 'resumed' for e in events)
+
+
+# ---- FULL TECHNICAL AUDIT: stage/recovery/persistence coverage ----
+
+def _dev_generate_only_calls():
+    """[paths] of every generation batch the model was asked for."""
+    out = []
+    for role, user in MockLLM.log:
+        if not role.startswith('developer'):
+            continue
+        m = re.search(r'"generate_only":\s*\[([^\]]*)\]', user)
+        if m:
+            out.append(re.findall(r'"([^"]+)"', m.group(1)))
+    return out
+
+
+def test_audit_batch_progress_survives_transient_failure(monkeypatch, tmp_path):
+    """P1/вопросы 2+3: 429 посреди батчей задачи — повторный запуск продолжает
+    с НЕЗАВЕРШЁННОГО батча, а не создаёт файлы заново (раньше: полный повтор
+    задачи каждый раз — 'бесконечное создание структуры файлов')."""
+    X_B1 = files_resp(('x1.py', 'def one():\n    return 1\n'),
+                      ('test_x1.py', 'import unittest\nfrom x1 import one\n\n'
+                                     'class T(unittest.TestCase):\n'
+                                     '    def test_one(self):\n'
+                                     '        self.assertEqual(one(), 1)\n'))
+    X_B2 = files_resp(('x3.py', 'def three():\n    return 3\n'))
+    board3 = {'summary': 'batched', 'steps': ['x', 'app'], 'files': [],
+              'tasks': [
+                  {'id': 't1', 'title': 'x module', 'deps': [],
+                   'files': ['x1.py', 'test_x1.py', 'x3.py'],
+                   'verify': ['file:x1.py', 'file:x3.py', 'tests'], 'status': 'pending'},
+                  {'id': 't2', 'title': 'app', 'deps': ['t1'],
+                   'files': ['app.py', 'test_app.py'],
+                   'verify': ['file:app.py', 'tests'], 'status': 'pending'}]}
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, board3],
+        'reviewer': [REVIEW_PASS],
+        'developer': [X_B1, transport_error(429), X_B2, APP2],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    batches = _dev_generate_only_calls()
+    # run1: [x1,test_x1], [x3->429]; run2 (resume): ONLY [x3], then t2 batch
+    assert batches[0] == ['x1.py', 'test_x1.py']
+    assert batches[2] == ['x3.py'], \
+        'resume must continue from the unfinished batch, not regenerate batch 1'
+    assert [b for b in batches].count(['x1.py', 'test_x1.py']) == 1
+    paths = [f['path'] for f in job['result']['files']]
+    assert len(paths) == len(set(paths))
+
+
+def test_audit_checkpoint_restored_events_carry_detail(monkeypatch, tmp_path):
+    """P2/вопрос 1: событие 'checkpoint-restored' (и все phase-события) несут
+    человекочитаемый detail — в UI больше нет 'checkpoint-restored: undefined'."""
+    X_B1 = files_resp(('x1.py', 'def one():\n    return 1\n'),
+                      ('test_x1.py', 'import unittest\nfrom x1 import one\n\n'
+                                     'class T(unittest.TestCase):\n'
+                                     '    def test_one(self):\n'
+                                     '        self.assertEqual(one(), 1)\n'))
+    board3 = {'summary': 'b', 'steps': [], 'files': [],
+              'tasks': [{'id': 't1', 'title': 'x', 'deps': [],
+                         'files': ['x1.py', 'test_x1.py'],
+                         'verify': ['tests'], 'status': 'pending'},
+                        {'id': 't2', 'title': 'app', 'deps': ['t1'],
+                         'files': ['app.py', 'test_app.py'],
+                         'verify': ['tests'], 'status': 'pending'}]}
+    # t1 completes (checkpoint saved) -> t2 hits 429 -> resume restores t1
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, board3],
+        'reviewer': [REVIEW_PASS],
+        'developer': [X_B1, transport_error(429), APP2, APP2],
+    })
+    events = [e for e in store.events(jid, limit=2000) if e.get('kind') == 'phase']
+    assert events
+    missing = [e for e in events if not (e.get('data') or {}).get('detail')]
+    assert not missing, 'phase events without detail: %s' % [e.get('data') for e in missing[:3]]
+    restored = [e for e in events
+                if (e.get('data') or {}).get('phase') == 'checkpoint-restored']
+    assert restored, 'resume must surface a checkpoint-restored event'
+    assert 'undefined' not in json.dumps([e.get('data') for e in events])
+
+
+def test_audit_files_materialized_on_success(monkeypatch, tmp_path):
+    """P3/вопрос 4: файлы проекта пишутся на диск (work_root/files/) ДО очистки
+    чекпоинта — падение между завершением цикла и записью job-результата больше
+    не уничтожает проект."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CALC_FILES, APP_FILES],
+    })
+    assert job['state'] == 'done'
+    files_dir = Path(tmp_path) / 'autonomous' / jid / 'files'
+    assert (files_dir / 'calc.py').exists(), files_dir
+    assert (files_dir / 'test_calc.py').exists()
+    assert 'def ' in (files_dir / 'calc.py').read_text(encoding='utf-8')
+
+
+def test_audit_files_materialized_on_failure(monkeypatch, tmp_path):
+    """P3: провальный прогон тоже материализует созданные файлы — улики и
+    наработки не теряются (отдельный tmp_path: Store держит flock)."""
+    broken = files_resp(BAD_SYNTAX_PAIR, ('test_calc.py', TEST_CALC_PY))
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [broken],
+        'debugger': [RuntimeError('debugger crash')],
+    })
+    files_dir = Path(tmp_path) / 'autonomous' / jid / 'files'
+    assert files_dir.exists() and any(files_dir.rglob('*.py')), \
+        'a failed run must still materialize its files'
+
+
+def test_audit_dependency_failure_blocks_tests_honestly(monkeypatch):
+    """P4/этап 7+направление 9: заявленные зависимости устанавливаются по-настоящему;
+    ошибка установки — честный 'blocked', а не молчаливый провал тестов."""
+    import planning as planning_mod
+    files = [{'path': 'requirements.txt', 'content': 'requests==2.31.0\n'},
+             {'path': 'app.py', 'content': 'import requests\n'},
+             {'path': 'test_app.py', 'content': 'import unittest\n'}]
+    monkeypatch.setattr(planning_mod, 'install_dependencies',
+                        lambda text: (False, 'нет сети до индекса пакетов'))
+    outcomes = planning_mod.run_verify(['tests'], files, lambda d: None)
+    assert outcomes[0]['status'] == 'blocked'
+    assert 'зависимости' in outcomes[0]['detail']
+    class FakeExec:
+        def __init__(self, project_dir):
+            pass
+
+        def run(self, argv):
+            return type('R', (), {'exit_code': 0, 'timed_out': False,
+                                  'stdout': 'OK', 'stderr': ''})()
+    monkeypatch.setattr(planning_mod, 'install_dependencies', lambda text: (True, ''))
+    outcomes = planning_mod.run_verify(['tests'], files, FakeExec)
+    assert outcomes[0]['status'] != 'blocked'
+    # real call: empty requirements installs cleanly (offline-safe)
+    ok, note = planning_mod.install_dependencies('')
+    assert ok is True, note
+
+
+def test_audit_full_14_stage_coverage(monkeypatch, tmp_path):
+    """Этап 4 (задача): один реальный прогон покрывает все 14 этапов —
+    запуск, требования, план, архитектура, структура файлов, код, зависимости
+    (нет заявленных — проверены отдельным тестом), запуск, тесты, обнаружение
+    ошибок, исправление, повторное тестирование, проверка результата, финал."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [BROKEN_CALC, APP_FILES, CALC_FILES],   # gen -> fail -> repair
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    result = job['result']
+    events = store.events(jid, limit=2000)
+    kinds = {(e.get('kind')) for e in events}
+    data = [e.get('data') or {} for e in events if e.get('kind') == 'phase']
+    phases = [d.get('phase') for d in data]
+    journal = result.get('journal') or []
+    jphases = [e.get('phase') for e in journal]
+
+    def has(name):
+        return name in phases or name in jphases
+
+    # 1 запуск
+    assert 'started' in kinds or has('start')
+    # 2 требования
+    assert has('requirements')
+    # 3 план (создание плана + plan-engine)
+    assert has('plan') and has('plan-engine')
+    # 4 архитектура
+    assert has('architecture') and has('design-review')
+    # 5 структура файлов
+    assert any(d.get('phase') == 'generate' and d.get('files') for d in data)
+    # 6 код (содержимое файлов реально сгенерировано)
+    assert result['files'] and all(f.get('content') for f in result['files'])
+    # 7 зависимости — в этом проекте нет requirements.txt (проверено отдельно)
+    assert 'requirements.txt' not in {f['path'] for f in result['files']}
+    # 8 запуск проекта
+    assert has('launch') or result['verdict'].get('launch') in ('passed', 'not_required')
+    # 9 тесты
+    assert any(d.get('phase') == 'verify' for d in data)
+    assert result['verdict']['tests']['passed'] >= 1
+    # 10 обнаружение ошибок
+    assert any(d.get('phase') == 'verify' and d.get('ok') is False for d in data) \
+        or has('diagnostics')
+    # 11 исправление
+    assert any(d.get('phase') == 'repair' for d in data) or has('diagnostics')
+    # 12 повторное тестирование
+    assert any(d.get('phase') == 'verify-late' for d in data)
+    # 13 проверка результата
+    assert has('quality') and has('coordinator')
+    assert result['verdict']['gates']
+    # 14 завершение
+    assert has('finish') and result['ok'] is True
