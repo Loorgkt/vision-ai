@@ -164,6 +164,41 @@ def _save_cycle_ckpt(work_root, goal, stages, artifacts):
         pass  # best-effort: checkpointing never breaks the run
 
 
+def checkpoint_snapshot(work_root):
+    """Durable evidence for error results: files/verify/board/repair history
+    recovered from the stage checkpoints — an error result NEVER loses what was
+    built or why checks failed (spec: never hide the causes)."""
+    root = Path(work_root)
+    out = {'files': [], 'verify': {}, 'board': {}, 'status_counts': {},
+           'repair_history': []}
+    try:
+        data = json.loads((root / CYCLE_CHECKPOINT).read_text(encoding='utf-8'))
+        arts = dict(data.get('artifacts') or {})
+    except Exception:
+        arts = {}
+    if arts.get('files'):
+        for key in out:
+            if arts.get(key):
+                out[key] = arts[key]
+        return out
+    candidates = sorted(root.glob('plan-run-part*.json'),
+                        key=lambda p: int(p.stem.split('part')[-1])
+                        if p.stem.split('part')[-1].isdigit() else -1)
+    candidates.append(root / 'plan' / 'plan-run-checkpoint.json')
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if isinstance(data.get('files'), list) and data['files']:
+            out['files'] = data['files']
+            out['board'] = data.get('board') or {}
+            out['verify'] = data.get('verify') or {}
+            out['repair_history'] = data.get('repair_history') or []
+            break
+    return out
+
+
 def _failure_category(verdict, failed_phase=None):
     """Категория неисправимой ошибки (спецификация: определять категорию)."""
     mandatory = ' '.join(verdict.get('mandatory_failures') or [])
@@ -562,6 +597,7 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
     goal_context = goal + '\n\nArchitecture plan:\n' + json.dumps(
         {'components': design['components'], 'data_model': design['data_model']},
         ensure_ascii=False)[:2500]
+    goal_key = goal_context        # STABLE checkpoint key (no volatile resume)
     if resume:
         goal_context += '\n\n' + resume
 
@@ -590,12 +626,14 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                     '\n\nArchitecture plan:\n' + json.dumps(
                         {'components': design['components'], 'data_model': design['data_model']},
                         ensure_ascii=False)[:2500])
-                if resume:
-                    part_context += '\n\n' + resume
+                part_key = part_context   # STABLE key: resume text must not
+                if resume:                # invalidate the checkpoint (volatile
+                    part_context += '\n\n' + resume   # timestamps change per run)
                 try:
                     part_state = planner.run(part_context, replan=True, files=accumulated,
                                             event_sink=event_sink,
-                                            checkpoint_path=str(work_root / ('plan-run-part%d.json' % index)))
+                                            checkpoint_path=str(work_root / ('plan-run-part%d.json' % index)),
+                                            checkpoint_key=part_key)
                 except Exception as part_error:
                     if _is_transient_error(part_error):
                         raise  # temporary model outage -> pause/retry machinery
@@ -612,7 +650,8 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
             state['board']['goal'] = goal
         else:
             state = planner.run(goal_context, replan=True, event_sink=event_sink,
-                                checkpoint_path=str(work_root / 'plan' / 'plan-run-checkpoint.json'))
+                                checkpoint_path=str(work_root / 'plan' / 'plan-run-checkpoint.json'),
+                                checkpoint_key=goal_key)
         mark_stage('plan-engine', board=state.get('board'), files=state.get('files'),
                    verify=state.get('verify'), status_counts=state.get('status_counts'),
                    all_done=state.get('all_done'), blocked=state.get('blocked'),

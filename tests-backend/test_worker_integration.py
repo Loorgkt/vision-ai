@@ -36,6 +36,8 @@ sys.path.insert(0, str(ROOT / 'tests-backend'))
 
 import vision_backend as backend  # noqa: E402
 import agent_workflow as aw  # noqa: E402
+import background_jobs as bjobs  # noqa: E402
+import planning as planning_mod  # noqa: E402
 
 
 # ---------------- scripted mock model ----------------
@@ -182,6 +184,10 @@ def generation_tasks_called():
 def run_job(monkeypatch, tmp_path, scripts, goal='build a small calculator app',
             build_kind='web_static', rounds=14, extra_payload=None):
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
+    # one model call per _validated attempt (pause-flow tests must see every
+    # transient) and no real backoff sleeps in tests
+    monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
     MockLLM.scripts = {k: list(v) for k, v in scripts.items()}
     MockLLM.calls = []
     MockLLM.log = []
@@ -325,6 +331,8 @@ def test_scenario_5_gateway_524_mid_run_resumes_without_rework(monkeypatch, tmp_
 
 def test_scenario_6_backend_restart_resumes_without_losing_files(monkeypatch, tmp_path):
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
+    monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)   # see every 524
+    monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
     MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2],
                        'reviewer': [REVIEW_PASS],
                        'developer': [CALC_FILES, transport_error(524), APP_FILES]}
@@ -503,6 +511,8 @@ def test_scenario_11_cancellation_stops_promptly(monkeypatch, tmp_path):
 
 def test_scenario_12_pause_then_resume_completes(monkeypatch, tmp_path):
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
+    monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)   # see every 429
+    monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
     MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2],
                        'reviewer': [REVIEW_PASS],
                        'developer': [CALC_FILES, transport_error(429), APP_FILES]}
@@ -544,15 +554,20 @@ def test_scenario_12_pause_then_resume_completes(monkeypatch, tmp_path):
 # ---------------- exhausted retries -> honest FAILED ----------------
 
 def test_scenario_2b_exhausted_retries_end_failed_with_reason(monkeypatch, tmp_path):
+    """После ИСЧЕРПАНИЯ бюджета повторов — честный failed с причиной
+    (в пределах бюджета длительный 429 держит задачу в paused — см. S19)."""
+    monkeypatch.setattr(bjobs, 'MAX_JOB_ATTEMPTS', 3)   # exhaust within the test
     store, jid, job = run_job(monkeypatch, tmp_path, {
         'architect': [REQ, DESIGN, BOARD_2, transport_error(429)],
         'reviewer': [REVIEW_PASS],
         'developer': [CALC_FILES, transport_error(429)],
     }, rounds=6)
     assert job['state'] == 'failed', (job['state'], job.get('error'))
-    assert '429' in str(job.get('error')) or 'unavailable' in str(job.get('error')).lower()
+    err = str(job.get('error'))
+    assert '429' in err or 'unavailable' in err.lower() or 'недоступен' in err
+    assert 'повторные попытки остановлены' in err      # honest, explicit reason
     events = [e.get('kind') for e in store.events(jid, limit=100)]
-    assert 'paused' in events            # retries happened through pause
+    assert 'paused' in events            # retries happened through pause first
 
 
 BAD_SYNTAX_PAIR = ('calc.py', 'def add(a b)\n    return a + b\n')
@@ -624,6 +639,8 @@ def test_scenario_15_checkpoint_recovery_without_rework(tmp_path, monkeypatch):
     import pytest
     import autonomous as auton_mod
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
+    monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
     MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2], 'reviewer': [REVIEW_PASS],
                        'developer': [CALC_FILES, transport_error(524)]}
     MockLLM.calls = []
@@ -681,3 +698,175 @@ def test_scenario_16_successful_final_check_completes(tmp_path, monkeypatch):
                if e.get('kind') == 'phase' ]
     assert 'launch' in phases
     assert result['repair_history'] == []
+
+
+# ---------------- recovery-system scenarios (429 sequences) ----------------
+
+def test_scenario_17_several_429s_then_full_recovery(monkeypatch, tmp_path):
+    """Сценарий 17: несколько HTTP 429 подряд на разных этапах
+    (требования и генерация) с последующим успешным восстановлением:
+    каждая пауза отрабатывает, успешная работа не перегенерируется."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [transport_error(429), REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CALC_FILES, transport_error(429), APP_FILES],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    result = job['result']
+    assert result['ok'] is True
+    events = store.events(jid, limit=2000)
+    pauses = [e for e in events if e.get('kind') == 'paused']
+    assert len(pauses) >= 2                       # both 429s became pauses
+    assert all('Rate limited' in str((e.get('data') or {}).get('reason', ''))
+               for e in pauses)
+    resumes = [e for e in events if e.get('kind') == 'resumed']
+    assert len(resumes) >= 2                      # automatic resume each time
+    # done work survived both pauses: t_calc generated exactly once
+    assert generation_tasks_called().count('t_calc') == 1
+    phases = [(e.get('data') or {}).get('phase') for e in events if e.get('kind') == 'phase']
+    assert 'checkpoint-restored' in phases     # plan resumed, not re-planned
+    assert {f['path'] for f in result['files']} == {
+        'calc.py', 'test_calc.py', 'app.py', 'test_app.py'}
+    assert result['quality_gate']['completed_allowed'] is True
+
+
+def test_scenario_18_429s_beyond_old_limit_still_recover(monkeypatch, tmp_path):
+    """Сценарий 18 (регрессия 6c99029d): 429 после исчерпания СТАРОГО лимита
+    (3 запуска) не должен убивать задачу — паузы продолжаются, задача
+    завершается успехом, когда провайдер оживает."""
+    errs = [transport_error(429) for _ in range(4)]
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CALC_FILES] + errs + [APP_FILES],
+    }, rounds=12)
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    result = job['result']
+    assert result['ok'] is True
+    events = store.events(jid, limit=2000)
+    pauses = [e for e in events if e.get('kind') == 'paused']
+    assert len(pauses) >= 4        # old code FAILED on pause #3
+    assert generation_tasks_called().count('t_calc') == 1
+    assert {f['path'] for f in result['files']} == {
+        'calc.py', 'test_calc.py', 'app.py', 'test_app.py'}
+
+
+def test_scenario_19_long_outage_stays_paused_not_failed(monkeypatch, tmp_path):
+    """Сценарий 18 ТЗ: длительная недоступность провайдера держит задачу
+    в paused (с растущей паузой), а НЕ завершает её преждевременным failed."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CALC_FILES, transport_error(429)],   # 429 forever
+    }, rounds=3)
+    assert job['state'] == 'paused'          # returned between pause cycles
+    assert 'Rate limited' in str(job.get('error'))
+    events = store.events(jid, limit=2000)
+    pauses = [e for e in events if e.get('kind') == 'paused']
+    assert len(pauses) >= 3
+    delays = [(e.get('data') or {}).get('retry_after_seconds') or 0 for e in pauses]
+    assert delays == sorted(delays)           # backoff grows (monotone)
+    assert job.get('error') and 'повторные' not in str(job.get('error'))  # not terminal
+
+
+def test_scenario_19b_budget_exhausted_is_honest_failure(monkeypatch, tmp_path):
+    """Контроль расходов: жёсткий бюджет попыток существует, но исчерпание —
+    это честная финальная ошибка с причиной, а не тихий сбой."""
+    monkeypatch.setattr(bjobs, 'MAX_JOB_ATTEMPTS', 3)
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CALC_FILES, transport_error(429)],   # 429 forever
+    }, rounds=12)
+    assert job['state'] == 'failed'
+    assert 'повторные попытки остановлены' in str(job.get('error'))
+    events = store.events(jid, limit=2000)
+    assert len([e for e in events if e.get('kind') == 'paused']) == 2  # bounded
+
+
+def test_scenario_20_resume_keeps_plan_and_done_work(monkeypatch, tmp_path):
+    """Сценарий 19 ТЗ (регрессия 6c99029d): resume НЕ сбрасывает выполненные
+    задачи и НЕ создаёт дублирующий/расходящийся план, даже когда
+    memory-resume-контекст (изменчивый) входит в goal между запусками."""
+    import autonomous as auton_mod
+    monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
+    monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
+    # the real ProjectMemory resume text CHANGES between runs (timestamps,
+    # new run entries) — exactly what invalidated checkpoints before the fix
+    monkeypatch.setattr(
+        auton_mod.project_memory.ProjectMemory, 'resume_context',
+        lambda self, pid, limit=60: 'Previous work: run at %r (volatile).' % time.time())
+    MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2], 'reviewer': [REVIEW_PASS],
+                       'developer': [CALC_FILES, transport_error(429), APP_FILES]}
+    MockLLM.calls = []
+    MockLLM.log = []
+    work = tmp_path / 'work'
+    options = {'goal': 'build a small calculator app', 'allow_external_model': True,
+               'allow_trusted_execution': True, 'build_kind': 'web_static',
+               'project_id': 'p_volatile', 'memory_root': str(tmp_path / 'mem')}
+    with pytest.raises(Exception) as excinfo:
+        auton_mod.run_autonomous('build a small calculator app', options,
+                                 MockLLM(), work,
+                                 executor_factory=real_executor_factory)
+    assert '429' in str(excinfo.value)
+    assert (work / 'plan' / 'plan-run-checkpoint.json').exists()
+    run2_events = []
+    result = auton_mod.run_autonomous('build a small calculator app', options,
+                                      MockLLM(), work,
+                                      executor_factory=real_executor_factory,
+                                      event_sink=run2_events.append)
+    assert result['ok'] is True
+    # NO re-planning on resume: the stable checkpoint key matched despite the
+    # volatile resume context appended to the model-facing goal
+    assert not [e for e in run2_events if e.get('phase') == 'plan']
+    assert [e for e in run2_events if e.get('phase') == 'checkpoint-restored']
+    # done work not regenerated, no duplicated tasks
+    assert generation_tasks_called().count('t_calc') == 1
+    assert {t['id'] for t in result['board']['tasks']} == {'t_calc', 't_app'}
+    assert len(result['board']['tasks']) == 2
+    assert {f['path'] for f in result['files']} == {
+        'calc.py', 'test_calc.py', 'app.py', 'test_app.py'}
+
+
+def test_scenario_21_failure_keeps_journal_files_and_causes(monkeypatch, tmp_path):
+    """Улики не теряются: финальная ошибка сохраняет журнал, файлы и
+    ПРИЧИНЫ провалов (verify с деталями), а не пустой снимок."""
+    broken = files_resp(BAD_SYNTAX_PAIR, ('test_calc.py', TEST_CALC_PY))
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [broken],
+        'debugger': [RuntimeError('debugger crash')],   # non-transient crash
+    })
+    assert job['state'] == 'failed'
+    result = job['result']
+    assert result.get('journal'), 'journal must survive the failure'
+    assert result.get('files'), 'generated files must survive the failure'
+    assert result.get('verify'), 'verify log with failure causes must survive'
+    failed_outcomes = [o for outs in result['verify'].values()
+                       for o in outs if not o.get('ok')]
+    assert failed_outcomes, 'the real causes of the failure must stay visible'
+    assert any(str(o.get('detail', '')) for o in failed_outcomes)
+    assert result.get('failed_phase')
+
+
+def test_in_process_retry_absorbs_short_429_storm(monkeypatch, tmp_path):
+    """In-process retry/backoff реально поглощает короткие штормы 429
+    (до фикса перехватывался не тот класс исключений и ретраев не было)."""
+    import planning as planning_mod
+    monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
+    monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
+    MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2], 'reviewer': [REVIEW_PASS],
+                       'developer': [CALC_FILES, transport_error(429),
+                                     transport_error(429), APP_FILES]}
+    MockLLM.calls = []
+    MockLLM.log = []
+    runner = planning_mod.PlanExecutor(
+        MockLLM(), tmp_path / 'plan',
+        executor_factory=real_executor_factory)
+    state = runner.run('build a small calculator app')
+    assert state['all_done'] is True          # the storm was absorbed, no pause
+    assert generation_tasks_called().count('t_calc') == 1
+    assert {f['path'] for f in state['files']} == {
+        'calc.py', 'test_calc.py', 'app.py', 'test_app.py'}

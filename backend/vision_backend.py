@@ -797,30 +797,70 @@ class Worker:
             except Exception as error:
                 # Background Job Engine: temporary model/HTTP availability
                 # problems (429/524) PAUSE the job with progress saved instead
-                # of failing it; bounded by the attempts counter (max 3 runs).
+                # of failing it. A long provider outage keeps the job PAUSED
+                # with growing backoff (bjobs.retry_delay, capped at 30 min);
+                # only the hard budget bjobs.MAX_JOB_ATTEMPTS ends in an honest
+                # failure with the real reason — never an endless retry loop.
+                attempts = 1
                 try:
                     attempts = (self.store.get(jobid) or {}).get('attempts') or 1
-                    if bjobs.is_rate_limit_error(error) and attempts < 3:
-                        self.store.pause(jobid, 'Rate limited: %s' % str(error)[:120],
-                                         delay_seconds=60 * (2 ** attempts))
-                        continue
                 except Exception:
                     pass
+                if bjobs.is_rate_limit_error(error) and attempts < bjobs.MAX_JOB_ATTEMPTS:
+                    paused = None
+                    try:
+                        paused = self.store.pause(
+                            jobid, 'Rate limited: %s' % str(error)[:120],
+                            delay_seconds=bjobs.retry_delay(attempts))
+                    except Exception as pause_error:
+                        try:
+                            with self.store.connect() as db:
+                                bjobs.record_event(db, jobid, 'pause-failed',
+                                                   {'error': str(pause_error)[:160]})
+                        except Exception:
+                            pass
+                    if paused is not None:
+                        continue
+                if bjobs.is_rate_limit_error(error):
+                    error = RuntimeError(
+                        '%s — провайдер недоступен; повторные попытки остановлены '
+                        'после %d запусков' % (str(error)[:120], attempts))
                 # Automatic diagnostics: full traceback on the server, the phase
                 # that was running, error type and cause. The job NEVER ends as a
-                # bare error string — the result carries the diagnostic report.
+                # bare error string — the result carries the diagnostic report
+                # AND the durable evidence (files, verify log, journal).
                 traceback_text = traceback.format_exc()
                 phase = self._last_started_phase(jobid)
                 log_path = self._save_traceback(jobid, traceback_text)
+                journal_entries = []
+                try:
+                    with self.store.connect() as db:
+                        journal_entries = [
+                            dict(e.get('data') or {})
+                            for e in bjobs.list_events(db, jobid, 2000)
+                            if e.get('kind') == 'phase']
+                except Exception:
+                    pass
+                snapshot = {}
+                try:
+                    snapshot = auton.checkpoint_snapshot(
+                        Path(self.store.directory) / 'autonomous' / jobid)
+                except Exception:
+                    pass
                 diagnostic = {
-                    'ok': False, 'files': [], 'status_counts': {'unverified': 1},
+                    'ok': False,
+                    'files': snapshot.get('files') or [],
+                    'verify': snapshot.get('verify') or {},
+                    'board': snapshot.get('board') or {},
+                    'repair_history': snapshot.get('repair_history') or [],
+                    'status_counts': snapshot.get('status_counts') or {'unverified': 1},
                     'failed_phase': phase, 'error': str(error)[:200],
                     'diagnostics': {
                         'error_type': type(error).__name__,
                         'cause': str(error)[:200],
                         'traceback_tail': traceback_text[-600:],
                         'traceback_log': log_path},
-                    'journal': []}
+                    'journal': journal_entries}
                 try:
                     with self.store.connect() as db:
                         bjobs.record_event(db, jobid, 'phase',
@@ -1153,7 +1193,11 @@ def make_handler(store, token, origins=(), rate_limit=120, projects=None, projec
             if not m: return self.reply(404, {'error': 'not found'})
             result = store.get(m.group(1))
             if not result: return self.reply(404, {'error': 'not found'})
-            events = store.events(result['id'])
+            try:
+                ev_limit = int(parse_qs(urlsplit(self.path).query).get('limit', ['40'])[0])
+            except ValueError:
+                ev_limit = 40
+            events = store.events(result['id'], max(1, min(ev_limit, 2000)))
             result['status'] = bjobs.display_state(result['state'])
             result['events'] = events
             result['progress'] = bjobs.progress_from_events(events)

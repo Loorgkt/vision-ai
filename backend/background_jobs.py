@@ -24,6 +24,19 @@ TERMINAL_DISPLAY = ('completed', 'done_with_errors', 'failed', 'cancelled')
 
 _RATE_MARKERS = ('429', '524', 'Model unavailable', 'Rate limited', 'rate limit')
 
+# Rate-limit recovery policy (spec: a long provider outage must keep the job
+# PAUSED, never fail it prematurely; requests must stay bounded). Each resumed
+# run makes ONE bounded attempt; the wait grows from 2 min to 30 min. The hard
+# cap (~25 runs spread over ~10 hours) only then yields an honest failure with
+# the real reason — never an endless retry loop.
+MAX_JOB_ATTEMPTS = 25
+MAX_RETRY_DELAY = 1800          # 30 minutes between late attempts
+
+
+def retry_delay(attempts):
+    """Pause before retry N+1: 120s, 240s, ... capped at 30 minutes."""
+    return min(60 * (2 ** max(0, attempts - 1)), MAX_RETRY_DELAY)
+
 
 def display_state(state):
     """Map an internal job state to the user-facing state name."""

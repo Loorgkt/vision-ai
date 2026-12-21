@@ -255,3 +255,28 @@ def test_scope_matches_from_package_import():
     ]
     scope = planning._test_scope_for(['task_manager/storage.py'], files)
     assert scope == ['tests/test_all.py'], scope
+
+
+def test_checkpoint_key_survives_volatile_context(tmp_path):
+    """Ключ чекпоинта отделён от model-facing goal: изменчивый resume-контекст
+    (таймстемпы) в goal НЕ инвалидирует сохранённую работу (регрессия 6c99029d)."""
+    runner = _runner(tmp_path) if '_runner' in globals() else None
+    import planning as planning_mod
+    executor = planning_mod.PlanExecutor(object(), tmp_path)  # no gateway calls
+    board = {'summary': 's', 'steps': [], 'files': ['a.py'],
+             'tasks': [{'id': 't1', 'title': 'a', 'deps': [], 'files': ['a.py'],
+                        'verify': ['tests'], 'status': 'done'}]}
+    files = [{'path': 'a.py', 'content': 'x = 1\n'}]
+    ckpt = tmp_path / 'plan-run-checkpoint.json'
+    executor._save_run_checkpoint(str(ckpt), 'goal + volatile v1', board, files,
+                                  key='goal', verify={'t1': [{'spec': 'tests', 'ok': True}]},
+                                  repair_history=[{'task': 't1', 'attempt': 1}])
+    # the goal string changed (resume context) but the stable key matches
+    restored = executor._load_run_checkpoint(str(ckpt), 'goal + volatile v2', key='goal')
+    assert restored is not None
+    assert restored['board']['tasks'][0]['status'] == 'done'
+    assert restored['files'] == files
+    assert restored['verify']['t1'][0]['ok'] is True
+    assert restored['repair_history'][0]['task'] == 't1'
+    # without a stable key the volatile goal must NOT match (old behavior)
+    assert executor._load_run_checkpoint(str(ckpt), 'goal + volatile v2') is None

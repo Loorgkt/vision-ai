@@ -45,6 +45,8 @@ def _is_transient_model_error(error):
 
 MAX_TASKS = 50
 MAX_REPAIRS_PER_TASK = 2
+MODEL_RETRY_ATTEMPTS = 4       # in-process transient retries per model call
+transient_sleep = time.sleep   # seam: tests replace it to stay fast
 STATUSES = ('pending', 'done', 'failed')
 PATH_RE = re.compile(r'^[A-Za-z0-9_./-]{1,160}$')
 
@@ -314,41 +316,58 @@ class PlanExecutor:
         self.repair_history = []   # bounded repair attempts with change log
         self.json_only = 'Return only a valid JSON object, no markdown or comments.'
 
-    def _load_run_checkpoint(self, checkpoint_path, goal):
+    def _load_run_checkpoint(self, checkpoint_path, goal, key=None):
+        """Restore the board + generated files after a pause/crash.
+
+        The checkpoint is keyed by `key or goal`. The KEY MUST BE STABLE across
+        resumes: the model-facing goal may carry volatile context (memory
+        resume text with timestamps), and an exact-goal match would silently
+        discard all finished work and re-plan a divergent board."""
         try:
             data = json.loads(Path(checkpoint_path).read_text(encoding='utf-8'))
-            if data.get('version') == 1 and data.get('goal') == goal \
+            wanted = key or goal
+            if data.get('version') == 1 and data.get('key') == wanted \
                     and isinstance(data.get('board'), dict) \
                     and isinstance(data.get('files'), list):
-                return normalize_board(data['board']), [dict(f) for f in data['files']]
+                return {'board': normalize_board(data['board']),
+                        'files': [dict(f) for f in data['files']],
+                        'verify': data.get('verify') or {},
+                        'repair_history': data.get('repair_history') or []}
         except Exception:
             pass
         return None
 
-    def _save_run_checkpoint(self, checkpoint_path, goal, board, accumulated):
+    def _save_run_checkpoint(self, checkpoint_path, goal, board, accumulated,
+                             key=None, verify=None, repair_history=None):
         try:
             path = Path(checkpoint_path)
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix('.tmp')
-            tmp.write_text(json.dumps({'version': 1, 'goal': goal, 'board': board,
-                                       'files': accumulated}, ensure_ascii=False),
+            tmp.write_text(json.dumps({'version': 1, 'key': key or goal, 'goal': goal,
+                                       'board': board, 'files': accumulated,
+                                       'verify': verify or {},
+                                       'repair_history': repair_history or []},
+                                      ensure_ascii=False),
                            encoding='utf-8')
             tmp.replace(path)
         except Exception:
             pass  # checkpointing is best-effort and never breaks the run
 
     def _validated(self, role, system, user, validator):
-        # bounded retries with exponential backoff: the free provider has 429 storms
+        # bounded retries with exponential backoff: the free provider has 429
+        # storms. NOTE: real transport 429s surface as WorkflowError (the parent
+        # class) — catching only ModelOutputError silently disabled this retry.
         last = None
-        for attempt in range(4):
+        for attempt in range(MODEL_RETRY_ATTEMPTS):
             try:
                 return aw.AgentWorkflow(self.gateway, self.work_root / 'plan-checkpoint.json').call_validated(
                     role, system, user, validator)
-            except aw.ModelOutputError as error:
-                last = error
-                if '429' not in str(error) and 'Model unavailable' not in str(error):
+            except aw.WorkflowError as error:
+                if not _is_transient_model_error(error):
                     raise
-                time.sleep(8 * (2 ** attempt))
+                last = error
+                if attempt + 1 < MODEL_RETRY_ATTEMPTS:
+                    transient_sleep(8 * (2 ** attempt))
         raise last
 
     def plan_board(self, goal, previous=None):
@@ -419,7 +438,7 @@ class PlanExecutor:
         return files, model
 
     def run(self, goal, board=None, files=None, replan=True, event_sink=None,
-            checkpoint_path=None, cancel_check=None):
+            checkpoint_path=None, cancel_check=None, checkpoint_key=None):
         events = []
         cancel_check = cancel_check or getattr(self, 'cancel_check', None)
 
@@ -434,9 +453,10 @@ class PlanExecutor:
         # resume support FIRST: the checkpoint keeps the board (with done
         # statuses) and generated files, so neither the architect nor finished
         # tasks are ever re-run after a pause/crash/restart
-        restored = self._load_run_checkpoint(checkpoint_path, goal) if checkpoint_path else None
+        restored = self._load_run_checkpoint(checkpoint_path, goal,
+                                             key=checkpoint_key) if checkpoint_path else None
         if restored is not None:
-            board, accumulated = restored
+            board, accumulated = restored['board'], restored['files']
             for t in board['tasks']:  # a resume retries failed work, keeps done
                 if t['status'] == 'failed':
                     t['status'] = 'pending'
@@ -457,7 +477,9 @@ class PlanExecutor:
 
         def save_checkpoint():
             if checkpoint_path is not None:
-                self._save_run_checkpoint(checkpoint_path, goal, board, accumulated)
+                self._save_run_checkpoint(checkpoint_path, goal, board, accumulated,
+                                          key=checkpoint_key, verify=verify_log,
+                                          repair_history=list(self.repair_history))
 
         for _ in range(MAX_TASKS * 2):
             if cancel_check is not None and cancel_check():
