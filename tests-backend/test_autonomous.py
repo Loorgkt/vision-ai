@@ -170,7 +170,7 @@ def test_build_refusal_propagates_honestly():
 
 def test_failed_work_is_never_reported_ok():
     bad_board = {'tasks': [{'id': 't1', 'title': 'broken', 'deps': [],
-                            'files': ['x.py'], 'verify': ['file:missing.py'], 'status': 'pending'}]}
+                            'files': ['x.py'], 'verify': ['tests:x.py'], 'status': 'pending'}]}
     gw = tc.Fake({'architect': [REQUIREMENTS, DESIGN, bad_board, bad_board],
                   'reviewer': [REVIEW_PASS],
                   'developer': [{'files': [{'path': 'x.py', 'content': 'X = 1\n'}]}]})

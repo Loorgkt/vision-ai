@@ -107,6 +107,29 @@ def normalize_board(data):
                                     'each file must belong to exactly one task'
                                     % (path, claimed[path], task['id']))
             claimed[path] = task['id']
+    # verify semantics: 'file:X' / 'tool:name:path' may only reference files
+    # from THIS task's own manifest. A spec pointing at another task's file can
+    # never pass the early per-task check (the file is generated later) — live
+    # job 1ccde8a8 died exactly this way (t1 verified t4's calculator_test.py).
+    owned = {t['id']: set(t['files']) for t in tasks}
+    for task in tasks:
+        for spec in task['verify']:
+            ref = None
+            if spec.startswith('file:'):
+                ref = spec[5:]
+            elif spec.startswith('tool:'):
+                parts = spec.split(':', 2)
+                if len(parts) == 3:
+                    ref = parts[2]
+            if ref is None or ref in owned[task['id']]:
+                continue
+            owner = sorted(tid for tid, paths in owned.items() if ref in paths)
+            raise PlanningError(
+                "task %s: verify %r references %r which is NOT in this task's "
+                "file manifest — add it to this task's 'files' or use 'tests'; "
+                "%s" % (task['id'], spec, ref,
+                        ('%r is produced by task %s' % (ref, owner[0])) if owner
+                        else 'no task produces %r' % ref))
     for task in tasks:
         for dep in task['deps']:
             if dep not in ids:
@@ -521,7 +544,10 @@ class PlanExecutor:
                         board, model = self.plan_board(goal, previous=board)
                         for t in board['tasks']:
                             if prev_status.get(t['id']) == 'done':
-                                t['status'] = 'done'
+                                # a done task whose NEW manifest is not fully
+                                # generated must regenerate the missing files
+                                t['status'] = ('done' if all(p in have for p in t['files'])
+                                               else 'pending')
                         emit({'phase': 'replan', 'model': model,
                                        'tasks': len(board['tasks']), 'after': 'generate-error'})
                     continue
@@ -559,7 +585,10 @@ class PlanExecutor:
                     board, model = self.plan_board(goal, previous=board)
                     for t in board['tasks']:
                         if prev_status.get(t['id']) == 'done':
-                            t['status'] = 'done'
+                            # a done task whose NEW manifest is not fully
+                            # generated must regenerate the missing files
+                            t['status'] = ('done' if all(p in have for p in t['files'])
+                                           else 'pending')
                     # failed ids re-enter the new board as the architect decides —
                     # one honest retry under the re-planned shape
                     emit({'phase': 'replan', 'model': model, 'tasks': len(board['tasks'])})

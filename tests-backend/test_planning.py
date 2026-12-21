@@ -76,7 +76,9 @@ def test_executor_runs_in_dependency_order(tmp_path):
 
 
 def test_failed_verify_triggers_single_replan(tmp_path):
-    first = board(task('t1', files=['a.py'], verify=['file:missing.py']))
+    # 'tests:a.py' fails honestly at the early check (no trusted execution /
+    # no test module) — F1 forbids verify specs outside the task manifest
+    first = board(task('t1', files=['a.py'], verify=['tests:a.py']))
     second = board(task('t1', files=['a.py'], verify=['file:a.py']))
     gw = tc.Fake({'architect': [first, second],
                   'developer': [{'files': [{'path': 'a.py', 'content': 'A = 1\n'}]}]})
@@ -155,7 +157,7 @@ def test_tests_verify_scoped_to_task_files():
 
 def test_failed_task_does_not_block_other_branches(tmp_path):
     first = board(
-        task('t1', files=['a.py'], verify=['file:missing.py']),
+        task('t1', files=['a.py'], verify=['tests:a.py']),
         task('t2', files=['b.py'], verify=['file:b.py']))
     gw = tc.Fake({'architect': [first],
                   'developer': [{'files': [{'path': 'a.py', 'content': 'A = 1\n'}]},
@@ -306,3 +308,43 @@ def test_directory_like_file_paths_rejected():
     board['tasks'][0]['files'] = ['src/core.py']
     ok = planning.normalize_board(board)
     assert ok['tasks'][0]['files'] == ['src/core.py']
+
+
+def test_verify_specs_must_reference_own_manifest():
+    """F1 (job 1ccde8a8): 'file:X'/'tool:n:X' may only reference the task's OWN
+    files — a cross-task reference can never pass the early check."""
+    live_shape = board(
+        task('t_calc', files=['calc.py'], verify=['file:calc_test.py']),
+        task('t_tests', deps=['t_calc'], files=['calc_test.py'], verify=['tests']))
+    with pytest.raises(planning.PlanningError) as exc:
+        planning.normalize_board(live_shape)
+    msg = str(exc.value)
+    assert 'calc_test.py' in msg and 't_tests' in msg   # points at the owner
+    with pytest.raises(planning.PlanningError):
+        planning.normalize_board(board(task('t1', files=['a.py'], verify=['file:ghost.py'])))
+    with pytest.raises(planning.PlanningError):
+        planning.normalize_board(board(task('t1', files=['a.py'], verify=['tool:lint:ghost.py'])))
+    ok = planning.normalize_board(board(task('t1', files=['a.py'],
+                                             verify=['file:a.py', 'tests'])))
+    assert ok['tasks'][0]['verify'] == ['file:a.py', 'tests']
+
+
+def test_replan_regenerates_done_task_with_new_manifest(tmp_path):
+    """F2: after replan a done task whose NEW manifest is not fully generated
+    returns to pending and produces the missing files."""
+    first = board(task('t1', files=['a.py'], verify=['file:a.py']),
+                  task('t2', files=['b.py'], verify=['file:b.py']))
+    second = board(task('t1', files=['a.py', 'helper.py'], verify=['file:helper.py']),
+                   task('t2', files=['b.py'], verify=['file:b.py']))
+    wrong = {'files': [{'path': 'zzz.py', 'content': 'Z = 0\n'}]}
+    gw = tc.Fake({'architect': [first, second],
+                  'developer': [{'files': [{'path': 'a.py', 'content': 'A = 1\n'}]},
+                                wrong, wrong, wrong,   # 3 corrective retries fail
+                                {'files': [{'path': 'helper.py', 'content': 'H = 3\n'}]},
+                                {'files': [{'path': 'b.py', 'content': 'B = 2\n'}]}]})
+    runner = planning.PlanExecutor(gw, tmp_path / 'w')
+    state = runner.run('grow manifest')
+    paths = sorted(f['path'] for f in state['files'])
+    assert paths == ['a.py', 'b.py', 'helper.py'], paths
+    statuses = {t['id']: t['status'] for t in state['board']['tasks']}
+    assert statuses == {'t1': 'done', 't2': 'done'}, statuses

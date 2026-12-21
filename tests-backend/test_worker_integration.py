@@ -1093,3 +1093,119 @@ def test_s27_directory_path_in_board_gets_corrective_retry(monkeypatch, tmp_path
     assert job['state'] == 'done', (job['state'], job.get('error'))
     assert job['result']['ok'] is True
     assert generation_tasks_called().count('t_calc') == 1
+
+
+# ---- PHASE 2: manifest <-> verify consistency (live job 1ccde8a8) ----
+
+BOARD_CROSS = {'summary': 'calc app', 'steps': ['calc module', 'app entry'],
+               'files': ['calc.py', 'app.py', 'test_calc.py', 'test_app.py'],
+               'tasks': [
+                   {'id': 't_calc', 'title': 'calc module', 'deps': [],
+                    'files': ['calc.py'],
+                    'verify': ['file:test_calc.py'],        # чужой файл (живой баг)
+                    'status': 'pending'},
+                   {'id': 't_app', 'title': 'app entry', 'deps': ['t_calc'],
+                    'files': ['app.py', 'test_calc.py', 'test_app.py'],
+                    'verify': ['tests'], 'status': 'pending'}]}
+
+
+def test_s28_cross_task_verify_spec_gets_corrective_retry(monkeypatch, tmp_path):
+    """S28 (регрессия 1ccde8a8): verify-спека t1 требует файл задачи t2 —
+    normalize_board отвергает план с подсказкой, corrective retry возвращает
+    корректный план, проект завершается."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_CROSS, BOARD_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CALC_FILES, APP_FILES],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    assert job['result']['ok'] is True
+    assert any('NOT in this task' in user and 't_app' in user
+               for role, user in MockLLM.log if role.startswith('architect')), \
+        'the corrective message must reach the architect'
+    assert generation_tasks_called().count('t_calc') == 1
+
+
+CORE = files_resp(('core.py', 'def add(a, b):\n    return a + b\n'),
+                  ('test_core.py', 'import unittest\nfrom core import add\n\n'
+                                   'class T(unittest.TestCase):\n'
+                                   '    def test_add(self):\n'
+                                   '        self.assertEqual(add(1, 2), 3)\n'))
+HELPER = files_resp(('helper.py', 'def mul(a, b):\n    return a * b\n'),
+                    ('test_helper.py', 'import unittest\nfrom helper import mul\n\n'
+                                       'class T(unittest.TestCase):\n'
+                                       '    def test_mul(self):\n'
+                                       '        self.assertEqual(mul(2, 3), 6)\n'))
+APP2 = files_resp(('app.py', 'def main():\n    return "ok"\n'),
+                  ('test_app.py', 'import unittest\nfrom app import main\n\n'
+                                  'class T(unittest.TestCase):\n'
+                                  '    def test_main(self):\n'
+                                  '        self.assertEqual(main(), "ok")\n'))
+
+BOARD_GROW_1 = {'summary': 'grow', 'steps': ['core', 'app'], 'files': [],
+                'tasks': [
+                    {'id': 't1', 'title': 'core', 'deps': [],
+                     'files': ['core.py', 'test_core.py'],
+                     'verify': ['file:core.py', 'tests'], 'status': 'pending'},
+                    {'id': 't2', 'title': 'app', 'deps': ['t1'],
+                     'files': ['app.py', 'test_app.py'],
+                     'verify': ['file:app.py', 'tests'], 'status': 'pending'}]}
+BOARD_GROW_2 = {'summary': 'grow', 'steps': ['core', 'app'], 'files': [],
+                'tasks': [
+                    {'id': 't1', 'title': 'core + helper', 'deps': [],
+                     'files': ['core.py', 'test_core.py', 'helper.py', 'test_helper.py'],
+                     'verify': ['file:helper.py', 'tests'], 'status': 'pending'},
+                    {'id': 't2', 'title': 'app', 'deps': ['t1'],
+                     'files': ['app.py', 'test_app.py'],
+                     'verify': ['file:app.py', 'tests'], 'status': 'pending'}]}
+
+
+def test_s29_replan_regenerates_done_task_with_new_manifest(monkeypatch, tmp_path):
+    """S29 (F2): replan расширяет манифест done-задачи — она возвращается в
+    работу и догенерирует недостающие файлы, а не остаётся done с дырой."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_GROW_1, BOARD_GROW_2],
+        'reviewer': [REVIEW_PASS],
+        'developer': [CORE, aw.WorkflowError('batch content rejected'),
+                      HELPER, APP2],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    assert job['result']['ok'] is True
+    paths = sorted(f['path'] for f in job['result']['files'])
+    assert 'helper.py' in paths and 'test_helper.py' in paths
+    assert generation_tasks_called().count('t1') == 2, \
+        't1 must regenerate its grown manifest after the replan'
+    assert any((e.get('data') or {}).get('phase') == 'replan'
+               for e in store.events(jid, limit=2000))
+
+
+def test_s30_429_mid_batch_leaves_no_manifest_drift(monkeypatch, tmp_path):
+    """S30 (п.6 аудита): 429 посреди батча генерации -> pause -> resume —
+    манифест и файлы остаются консистентными (без дублей и потерь)."""
+    X_B1 = files_resp(('x1.py', 'def one():\n    return 1\n'),
+                      ('test_x1.py', 'import unittest\nfrom x1 import one\n\n'
+                                     'class T(unittest.TestCase):\n'
+                                     '    def test_one(self):\n'
+                                     '        self.assertEqual(one(), 1)\n'))
+    X_B2 = files_resp(('x3.py', 'def three():\n    return 3\n'))
+    board3 = {'summary': 'batched', 'steps': ['x', 'app'], 'files': [],
+              'tasks': [
+                  {'id': 't1', 'title': 'x module', 'deps': [],
+                   'files': ['x1.py', 'test_x1.py', 'x3.py'],
+                   'verify': ['file:x1.py', 'file:x3.py', 'tests'], 'status': 'pending'},
+                  {'id': 't2', 'title': 'app', 'deps': ['t1'],
+                   'files': ['app.py', 'test_app.py'],
+                   'verify': ['file:app.py', 'tests'], 'status': 'pending'}]}
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, board3],
+        'reviewer': [REVIEW_PASS],
+        'developer': [X_B1, transport_error(429), X_B1, X_B2, APP2],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    assert job['result']['ok'] is True
+    paths = [f['path'] for f in job['result']['files']]
+    assert sorted(paths) == ['app.py', 'test_app.py', 'test_x1.py', 'x1.py', 'x3.py']
+    assert len(paths) == len(set(paths)), 'no duplicated files after resume'
+    events = store.events(jid, limit=2000)
+    assert any(e.get('kind') == 'paused' for e in events)
+    assert any(e.get('kind') == 'resumed' for e in events)
