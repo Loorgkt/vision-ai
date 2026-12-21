@@ -31,16 +31,10 @@ class PlanningError(aw.WorkflowError):
     pass
 
 
-_TRANSIENT_MARKERS = ('429', '524', '502', '503', '504', '520', '521', '522', '523',
-                      'rate limit', 'Rate limited', 'timed out', 'connection reset')
-
-
 def _is_transient_model_error(error):
-    """Temporary model/HTTP availability problems. These must reach the
-    Worker pause/retry machinery — never be converted into an ordinary task
-    result (spec: 429/524 -> retries, exhausted retries -> paused/failed)."""
-    text = str(error)
-    return any(marker in text for marker in _TRANSIENT_MARKERS)
+    """Temporary model/HTTP availability problems (429/524/5xx, timeouts).
+    Delegates to the canonical classifier in agent_workflow."""
+    return aw.is_transient_error(error)
 
 
 MAX_TASKS = 50

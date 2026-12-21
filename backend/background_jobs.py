@@ -22,7 +22,12 @@ DISPLAY_STATES = ('queued', 'running', 'paused', 'completed', 'done_with_errors'
                   'failed', 'cancelled')
 TERMINAL_DISPLAY = ('completed', 'done_with_errors', 'failed', 'cancelled')
 
-_RATE_MARKERS = ('429', '524', 'Model unavailable', 'Rate limited', 'rate limit')
+# cause-based: timeouts/429/5xx pause+retry; a PERMANENT outage ('Model
+# unavailable: provider decommissioned') must fail honestly, not loop
+_RATE_MARKERS = ('429', '524', 'rate limited', 'rate limit', 'timed out',
+                 'timeouterror', 'timeout', 'connection', 'unreachable',
+                 'getaddrinfo', 'name resolution', 'name or service not known',
+                 'temporary failure')
 
 # Rate-limit recovery policy (spec: a long provider outage must keep the job
 # PAUSED, never fail it prematurely; requests must stay bounded). Each resumed
@@ -44,8 +49,9 @@ def display_state(state):
 
 
 def is_rate_limit_error(text):
-    """True for temporary model/HTTP availability errors worth a PAUSE+retry."""
-    text = str(text)
+    """True for temporary model/HTTP availability errors worth a PAUSE+retry
+    (429/524, timeouts like 'Model unavailable: TimeoutError')."""
+    text = str(text).lower()
     return any(marker in text for marker in _RATE_MARKERS)
 
 

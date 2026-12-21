@@ -36,6 +36,25 @@ class ModelOutputError(WorkflowError):
     Distinct from transport errors: worth one corrective retry."""
 
 
+# cause-based classification: 'Model unavailable: TimeoutError' is TEMPORARY,
+# 'Model unavailable: provider decommissioned' is PERMANENT (never retried)
+_TRANSIENT_MARKERS = ('429', '524', '502', '503', '504', '520', '521', '522', '523',
+                      'rate limit', 'timed out', 'timeouterror', 'timeout',
+                      'connection', 'unreachable', 'getaddrinfo', 'name resolution',
+                      'name or service not known', 'temporarily unavailable',
+                      'temporary failure')
+
+
+def is_transient_error(error):
+    """True for TEMPORARY model/HTTP availability problems (429/524/5xx,
+    timeouts like 'Model unavailable: TimeoutError'). These must reach the
+    pause/retry machinery — never be converted into an ordinary task result.
+    Canonical classifier shared by planning/intelligence/autonomous (case
+    insensitive: TimeoutError, TIMEOUT, timed out all match)."""
+    text = str(error).lower()
+    return any(marker in text for marker in _TRANSIENT_MARKERS)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise WorkflowError('Provider redirect refused')
@@ -52,6 +71,14 @@ class FreeModelGateway:
         self.opener=urllib.request.build_opener(NoRedirect)
         self.verified=False
         self._rot=None  # legacy rotation removed: R5 routes by role with health fallback
+
+    def _call_timeout(self, role):
+        """Per-request timeout for a model call. Design-stage roles
+        (architect/reviewer) run the LONGEST reasoning calls (live evidence:
+        design 93s, review 130s, refine >150s per attempt) — they get the same
+        generous budget as file generation, never the short one (job 234366f0
+        died on a 120s timeout during refine_design)."""
+        return self.timeout * 2
 
     def verify_free_prices(self):
         req=urllib.request.Request(BASE+'/models',headers={'Accept':'application/json'})
@@ -88,7 +115,7 @@ class FreeModelGateway:
                 body['reasoning_effort']='low'
                 req=urllib.request.Request(BASE+'/chat/completions',data=json.dumps(body,ensure_ascii=False).encode(),
                     headers={'Content-Type':'application/json','Accept':'application/json'},method='POST')
-                call_timeout=self.timeout if role in ('architect','reviewer') else self.timeout*2
+                call_timeout=self._call_timeout(role)
                 try:
                     started=time.time()
                     with self.opener.open(req,timeout=call_timeout) as response: raw=response.read(1_000_001)

@@ -19,6 +19,7 @@ quality's import graph and project facts.
 from __future__ import annotations
 
 import json
+import time
 import sys
 import threading
 import time
@@ -131,8 +132,27 @@ def validate_review(data):
 
 # ---------------- model-backed phases ----------------
 
+MODEL_RETRY_ATTEMPTS = 3       # in-process tries per model call (bounded)
+transient_sleep = time.sleep   # seam: tests replace it to stay fast
+
+
 def _call(gateway, role, system, user, validate):
-    return aw.AgentWorkflow(gateway, Path('/dev/null')).call_validated(role, system, user, validate)
+    """Model call with a BOUNDED retry + exponential backoff for temporary
+    errors and timeouts (429/524/5xx/'Model unavailable: TimeoutError').
+    Exhausted retries re-raise so the job-level pause machinery takes over
+    with the stage checkpoint already saved."""
+    last = None
+    for attempt in range(MODEL_RETRY_ATTEMPTS):
+        try:
+            return aw.AgentWorkflow(gateway, Path('/dev/null')).call_validated(
+                role, system, user, validate)
+        except Exception as error:
+            if not aw.is_transient_error(error):
+                raise
+            last = error
+            if attempt + 1 < MODEL_RETRY_ATTEMPTS:
+                transient_sleep(8 * (2 ** attempt))
+    raise last
 
 
 def analyze_requirements(goal, gateway):

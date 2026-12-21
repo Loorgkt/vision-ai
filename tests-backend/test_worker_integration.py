@@ -79,6 +79,12 @@ def transport_error(code):
     return aw.WorkflowError('Model unavailable: HTTP %s' % code)
 
 
+def timeout_error():
+    """The EXACT string a live model timeout produces (job 234366f0:
+    'design failed: Model unavailable: TimeoutError')."""
+    return aw.WorkflowError('Model unavailable: TimeoutError')
+
+
 # ---------------- project fixtures (real content, real tests) ----------------
 
 REQ = {'functional': ['add two numbers', 'expose a main entry', 'tests for both'],
@@ -188,6 +194,9 @@ def run_job(monkeypatch, tmp_path, scripts, goal='build a small calculator app',
     # transient) and no real backoff sleeps in tests
     monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)
     monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
+    import intelligence as intel_mod
+    monkeypatch.setattr(intel_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(intel_mod, 'transient_sleep', lambda s: None)
     MockLLM.scripts = {k: list(v) for k, v in scripts.items()}
     MockLLM.calls = []
     MockLLM.log = []
@@ -201,19 +210,18 @@ def run_job(monkeypatch, tmp_path, scripts, goal='build a small calculator app',
     worker.start()
     try:
         deadline = time.monotonic() + 180
-        paused = 0
-        prev = None
         while time.monotonic() < deadline:
             job = store.get(jid)
             if job['state'] in TERMINAL:
                 return store, jid, job
             if job['state'] == 'paused':
-                if prev != 'paused':
-                    paused += 1
-                    if paused > rounds:
-                        return store, jid, job
+                # count ENGINE pause events, not state polls: attempts can be
+                # faster than the poll window and would be missed otherwise
+                pauses = len([e for e in store.events(jid, limit=2000)
+                              if e.get('kind') == 'paused'])
+                if pauses > rounds:
+                    return store, jid, job
                 unpause(store, jid)   # idempotent: simulate the retry delay passing
-            prev = job['state']
             time.sleep(0.02)
         return store, jid, store.get(jid)
     finally:
@@ -333,6 +341,9 @@ def test_scenario_6_backend_restart_resumes_without_losing_files(monkeypatch, tm
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
     monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)   # see every 524
     monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
+    import intelligence as intel_mod
+    monkeypatch.setattr(intel_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(intel_mod, 'transient_sleep', lambda s: None)
     MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2],
                        'reviewer': [REVIEW_PASS],
                        'developer': [CALC_FILES, transport_error(524), APP_FILES]}
@@ -513,6 +524,9 @@ def test_scenario_12_pause_then_resume_completes(monkeypatch, tmp_path):
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
     monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)   # see every 429
     monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
+    import intelligence as intel_mod
+    monkeypatch.setattr(intel_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(intel_mod, 'transient_sleep', lambda s: None)
     MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2],
                        'reviewer': [REVIEW_PASS],
                        'developer': [CALC_FILES, transport_error(429), APP_FILES]}
@@ -641,6 +655,9 @@ def test_scenario_15_checkpoint_recovery_without_rework(tmp_path, monkeypatch):
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
     monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)
     monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
+    import intelligence as intel_mod
+    monkeypatch.setattr(intel_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(intel_mod, 'transient_sleep', lambda s: None)
     MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2], 'reviewer': [REVIEW_PASS],
                        'developer': [CALC_FILES, transport_error(524)]}
     MockLLM.calls = []
@@ -792,6 +809,9 @@ def test_scenario_20_resume_keeps_plan_and_done_work(monkeypatch, tmp_path):
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
     monkeypatch.setattr(planning_mod, 'MODEL_RETRY_ATTEMPTS', 1)
     monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
+    import intelligence as intel_mod
+    monkeypatch.setattr(intel_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(intel_mod, 'transient_sleep', lambda s: None)
     # the real ProjectMemory resume text CHANGES between runs (timestamps,
     # new run entries) — exactly what invalidated checkpoints before the fix
     monkeypatch.setattr(
@@ -856,6 +876,9 @@ def test_in_process_retry_absorbs_short_429_storm(monkeypatch, tmp_path):
     (до фикса перехватывался не тот класс исключений и ретраев не было)."""
     import planning as planning_mod
     monkeypatch.setattr(planning_mod, 'transient_sleep', lambda s: None)
+    import intelligence as intel_mod
+    monkeypatch.setattr(intel_mod, 'MODEL_RETRY_ATTEMPTS', 1)
+    monkeypatch.setattr(intel_mod, 'transient_sleep', lambda s: None)
     monkeypatch.setenv('VISION_BACKEND_TOKEN', 'x' * 40)
     MockLLM.scripts = {'architect': [REQ, DESIGN, BOARD_2], 'reviewer': [REVIEW_PASS],
                        'developer': [CALC_FILES, transport_error(429),
@@ -925,3 +948,129 @@ def test_scenario_22_repair_fixes_dependency_file_of_other_task(monkeypatch, tmp
     assert history[0]['failed_after'] == []
     assert result['verdict']['tests']['passed'] >= 1
     assert result['final_tests'] and result['final_tests'][0]['ok'] is True
+
+
+REVIEW_REVISE = {'verdict': 'revise', 'issues': ['add a settings component'],
+                 'checks': ['components cover the goal']}
+
+
+def pause_count(store, jid):
+    return len([e for e in store.events(jid, limit=2000) if e.get('kind') == 'paused'])
+
+
+def test_s23_timeout_after_design_produced_reuses_design(monkeypatch, tmp_path):
+    """S23 (п.8): timeout AFTER 'design produced' (review call). The job pauses
+    with the design checkpointed; the resume reuses that design (NOT rebuilt)
+    and completes."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [timeout_error(), REVIEW_PASS],
+        'developer': [CALC_FILES, APP_FILES],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    assert job['result']['ok'] is True
+    assert pause_count(store, jid) >= 1
+    assert len(phase_entries(store, jid, 'design produced')) == 1, \
+        'the confirmed design must NOT be recreated on resume'
+    assert phase_entries(store, jid, 'восстановлен'), \
+        'resume must restore the design from the checkpoint'
+    assert len(phase_entries(store, jid, 'requirements analyzed')) == 1
+
+
+def test_s24_timeout_after_revise_resumes_at_refine(monkeypatch, tmp_path):
+    """S24 (п.8): refine_design times out. The resume continues at the refine
+    step (design + review restored from checkpoints), never restarting
+    requirements/design."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, timeout_error(), DESIGN, BOARD_2],
+        'reviewer': [REVIEW_REVISE, REVIEW_PASS],
+        'developer': [CALC_FILES, APP_FILES],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    assert job['result']['ok'] is True
+    assert len(phase_entries(store, jid, 'design produced')) == 1
+    assert len(phase_entries(store, jid, 'design refined after review')) == 1, \
+        'exactly one refine survives the pause'
+    assert phase_entries(store, jid, 'review restored from checkpoint')
+    assert phase_entries(store, jid, 'восстановлен')
+
+
+def test_s25_recovery_after_multiple_design_timeouts(monkeypatch, tmp_path):
+    """S25 (п.8): SUCCESSFUL recovery after several transient failures on the
+    design stage (review timeout, then refine timeout) — progress is never
+    discarded and the run completes."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, timeout_error(), DESIGN, BOARD_2],
+        'reviewer': [timeout_error(), REVIEW_REVISE, REVIEW_PASS],
+        'developer': [CALC_FILES, APP_FILES],
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    assert job['result']['ok'] is True
+    assert pause_count(store, jid) >= 2
+    assert len(phase_entries(store, jid, 'design produced')) == 1
+    assert len(phase_entries(store, jid, 'design refined after review')) == 1
+
+
+def test_s26_repeated_provider_outage_stays_paused(monkeypatch, tmp_path):
+    """S26 (п.8): repeated provider refusals (persistent timeout) leave the job
+    PAUSED — not failed, not silently errored — with the design preserved and
+    NOT recreated across resumes (п.5/п.7)."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_2],
+        'reviewer': [timeout_error()],
+        'developer': [CALC_FILES, APP_FILES],
+    }, rounds=3)
+    assert job['state'] == 'paused', (job['state'], job.get('error'))
+    assert pause_count(store, jid) >= 2
+    assert len(phase_entries(store, jid, 'design produced')) == 1, \
+        'the design is checkpointed once and reused across resumes'
+    assert len(phase_entries(store, jid, 'requirements analyzed')) == 1
+
+
+def test_intelligence_retry_absorbs_timeouts(monkeypatch):
+    """п.3: bounded in-process retry with backoff absorbs transient timeouts and
+    succeeds; persistent trouble re-raises after MODEL_RETRY_ATTEMPTS tries."""
+    import intelligence as intel_mod
+    monkeypatch.setattr(intel_mod, 'transient_sleep', lambda seconds: None)
+
+    class Stub:
+        def __init__(self, fail_times):
+            self.calls, self.fail_times = 0, fail_times
+
+        def complete(self, role, system, user):
+            self.calls += 1
+            if self.calls <= self.fail_times:
+                raise timeout_error()
+            return json.dumps({'functional': ['x'], 'non_functional': [],
+                               'constraints': [], 'risks': [],
+                               'assumptions': []}), 'stub'
+
+    gw = Stub(2)
+    data = intel_mod.analyze_requirements('goal', gw)
+    assert gw.calls == 3 and data['functional']
+    dead = Stub(99)
+    with pytest.raises(aw.WorkflowError):
+        intel_mod.analyze_requirements('goal', dead)
+    assert dead.calls == 3
+
+
+def test_timeout_errors_are_transient_everywhere():
+    """The exact live error string must be classified as TEMPORARY by every
+    pause/retry classifier (п.1/п.7)."""
+    err = timeout_error()
+    assert aw.is_transient_error(err)
+    assert planning_mod._is_transient_model_error(err)
+    import autonomous as auton_mod
+    assert auton_mod._is_transient_error(err)
+    assert bjobs.is_rate_limit_error(err)
+    assert aw.is_transient_error(aw.WorkflowError('connection reset by peer'))
+    assert not aw.is_transient_error(aw.WorkflowError('Invalid design shape'))
+
+
+def test_design_roles_get_long_call_timeout():
+    """п.2: design-stage roles (architect/reviewer) get the generous 2x timeout
+    (live design/review/refine calls run 90-310s — the old 120s starved them)."""
+    gw = aw.FreeModelGateway()
+    assert gw._call_timeout('architect') == gw.timeout * 2
+    assert gw._call_timeout('reviewer') == gw.timeout * 2
+    assert gw._call_timeout('developer') == gw.timeout * 2

@@ -113,21 +113,20 @@ class Journal:
                          'detail': str(detail)[:300]})
 
 
-_TRANSIENT_MARKERS = ('429', '524', '502', '503', '504', '520', '521', '522', '523',
-                      'rate limit', 'Rate limited', 'timed out', 'connection reset')
-
-
 def _is_transient_error(error):
     """Temporary model/HTTP availability problems (429/524/5xx, timeouts).
 
     Per specification these are NEVER converted into an ordinary task result:
     they propagate to the Worker pause/retry mechanism; after the attempts are
-    exhausted the job ends paused/failed with the honest reason."""
-    text = str(error)
-    return any(marker in text for marker in _TRANSIENT_MARKERS)
+    exhausted the job ends paused/failed with the honest reason. Delegates to
+    the canonical classifier in agent_workflow (covers 'Model unavailable:
+    TimeoutError' — the exact string that silently killed job 234366f0)."""
+    import agent_workflow as aw
+    return aw.is_transient_error(error)
 
 
 CYCLE_CHECKPOINT = 'cycle-checkpoint.json'
+REVISE_LIMIT = 2   # bounded design revise cycles (no endless redesigning)
 
 
 def _load_cycle_ckpt(work_root, goal):
@@ -528,23 +527,56 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                         '(успешные этапы не перезапускаются)',
                         components=[c['name'] for c in design['components']])
         else:
-            design = intelligence.design_architecture(goal_view, requirements, gateway,
-                                                      existing=existing_map)
-            journal.add('architecture', 'design produced',
-                        components=[c['name'] for c in design['components']],
-                        choices=[c['chosen'] for c in design['technology_choices']],
-                        model=design.get('model'))
-            phase_cursor = 'design-review'
-            review = intelligence.self_check_design(goal_view, requirements, design, gateway)
-            journal.add('design-review', 'review verdict: %s' % review['verdict'],
-                        issues=review['issues'][:5], model=review.get('model'))
-            if review['verdict'] == 'revise' and review['issues']:
+            # every CONFIRMED piece is checkpointed immediately: a timeout in
+            # review/refine must never discard the produced design (job 234366f0
+            # lost the whole stage and rebuilt nothing)
+            design = arts.get('design') if isinstance(arts.get('design'), dict) else None
+            review = arts.get('review') if isinstance(arts.get('review'), dict) else None
+            if design is not None:
+                journal.add('architecture', 'этап восстановлен из контрольной точки '
+                            '(успешные этапы не перезапускаются)',
+                            components=[c['name'] for c in design['components']])
+            else:
+                design = intelligence.design_architecture(goal_view, requirements, gateway,
+                                                          existing=existing_map)
+                journal.add('architecture', 'design produced',
+                            components=[c['name'] for c in design['components']],
+                            choices=[c['chosen'] for c in design['technology_choices']],
+                            model=design.get('model'))
+                mark_stage('architecture-draft', design=design, review=None,
+                           review_cycles=0)
+            if review is not None:
+                journal.add('design-review', 'review restored from checkpoint',
+                            verdict=review.get('verdict'))
+            else:
+                phase_cursor = 'design-review'
+                review = intelligence.self_check_design(goal_view, requirements, design, gateway)
+                journal.add('design-review', 'review verdict: %s' % review['verdict'],
+                            issues=review['issues'][:5], model=review.get('model'))
+                mark_stage('architecture-reviewed', design=design, review=review)
+            cycles = int(arts.get('review_cycles') or 0)
+            while (review.get('verdict') == 'revise' and review.get('issues')
+                   and cycles < REVISE_LIMIT):
                 phase_cursor = 'design'
+                cycles += 1
                 design = intelligence.refine_design(goal_view, requirements, design, review, gateway)
                 journal.add('architecture', 'design refined after review',
-                            components=[c['name'] for c in design['components']],
+                            cycle=cycles, components=[c['name'] for c in design['components']],
                             model=design.get('model'))
-            mark_stage('architecture', design=design, review=review)
+                mark_stage('architecture-draft', design=design, review=None,
+                           review_cycles=cycles)
+                phase_cursor = 'design-review'
+                review = intelligence.self_check_design(goal_view, requirements, design, gateway)
+                journal.add('design-review', 'review verdict: %s' % review['verdict'],
+                            cycle=cycles, issues=review['issues'][:5],
+                            model=review.get('model'))
+                mark_stage('architecture-reviewed', design=design, review=review,
+                           review_cycles=cycles)
+            if review.get('verdict') == 'revise':
+                journal.add('design-review',
+                            'revisions still requested after %d cycle(s) — continuing '
+                            'with the refined design (bounded)' % cycles, ok=False)
+            mark_stage('architecture', design=design, review=review, review_cycles=cycles)
     except Exception as error:
         if _is_transient_error(error):
             raise  # temporary model outage (429/524) -> pause/retry machinery
