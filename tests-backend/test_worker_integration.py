@@ -870,3 +870,58 @@ def test_in_process_retry_absorbs_short_429_storm(monkeypatch, tmp_path):
     assert generation_tasks_called().count('t_calc') == 1
     assert {f['path'] for f in state['files']} == {
         'calc.py', 'test_calc.py', 'app.py', 'test_app.py'}
+
+
+BOARD_SPLIT_TESTS = {'summary': 'lib + tests', 'steps': ['lib', 'tests'],
+                     'files': ['shapes.py', 'report.py', 'test_shapes.py'],
+                     'tasks': [
+                         {'id': 't_lib', 'title': 'library modules', 'deps': [],
+                          'files': ['shapes.py', 'report.py'],
+                          'verify': ['file:shapes.py', 'file:report.py'],
+                          'status': 'pending'},
+                         {'id': 't_tests', 'title': 'tests', 'deps': ['t_lib'],
+                          'files': ['test_shapes.py'],
+                          'verify': ['tests'],
+                          'status': 'pending'}]}
+
+SHAPES_PY = ('import math\n\n\ndef rect_area(w, h):\n    return w * h\n\n\n'
+             'def circle_area(r):\n    return math.pi * r * r\n')
+REPORT_BAD = ('from myproject.shapes import rect_area, circle_area\n\n\n'  # invented pkg
+              'def summary(w, h):\n'
+              '    return "rect=%s" % rect_area(w, h)\n\n\n'
+              "if __name__ == '__main__':\n"
+              '    print(summary(2, 3))\n')
+REPORT_OK = ('from shapes import rect_area, circle_area\n\n\n'
+             'def summary(w, h):\n'
+             '    return "rect=%s" % rect_area(w, h)\n\n\n'
+             "if __name__ == '__main__':\n"
+             '    print(summary(2, 3))\n')
+TEST_SHAPES = ('import unittest\nimport shapes\nimport report\n\n'
+               'class T(unittest.TestCase):\n'
+               '    def test_area(self):\n'
+               '        self.assertEqual(shapes.rect_area(2, 3), 6)\n'
+               '    def test_report(self):\n'
+               '        self.assertIn("6", report.summary(2, 3))\n')
+
+
+def test_scenario_22_repair_fixes_dependency_file_of_other_task(monkeypatch, tmp_path):
+    """Регрессия живого провала (79af0291/226edfc7): тесты одной задачи падают
+    из-за файла, созданного ДРУГОЙ задачей (выдуманный импорт-пакет в report.py).
+    Модуль исправления должен иметь право чинить любой файл проекта, а не только
+    файлы своей задачи."""
+    store, jid, job = run_job(monkeypatch, tmp_path, {
+        'architect': [REQ, DESIGN, BOARD_SPLIT_TESTS],
+        'reviewer': [REVIEW_PASS],
+        'developer': [files_resp(('shapes.py', SHAPES_PY), ('report.py', REPORT_BAD)),
+                      files_resp(('test_shapes.py', TEST_SHAPES)),
+                      files_resp(('report.py', REPORT_OK))],   # repair wave
+    })
+    assert job['state'] == 'done', (job['state'], job.get('error'))
+    result = job['result']
+    assert result['ok'] is True
+    history = result['repair_history']
+    assert history and history[0]['task'] == 't_tests'
+    assert 'report.py' in history[0]['files']        # dependency file repaired
+    assert history[0]['failed_after'] == []
+    assert result['verdict']['tests']['passed'] >= 1
+    assert result['final_tests'] and result['final_tests'][0]['ok'] is True

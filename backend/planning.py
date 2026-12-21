@@ -399,15 +399,17 @@ class PlanExecutor:
         small_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY '
                         'the files requested in "generate_only", consistent with "files_done". '
                         'Hermetic tests (tempfile, port 0). No secrets; never claim tests ran. '
-                        'Every import uses the FULL package path of a module THIS project defines '
-                        '(placeholder example shape only, NEVER write it literally: '
-                        'from your_package.module import name). Never copy example text into code. '
+                        'Imports must WORK for THIS layout: flat sibling modules import directly '
+                        '(import shapes); use a package prefix ONLY when the manifest really '
+                        'contains that package (__init__.py). Never invent package names; '
+                        'never copy example text into code. '
                         'Plain JSON escaping; keep each file under 250 lines.')
         batch_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY '
                         'the files in "generate_only" — exactly those paths, complete contents. '
-                        'Every import uses the FULL package path of a module THIS project defines '
-                        '(placeholder example shape only, NEVER write it literally: '
-                        'from your_package.module import name). Never copy example text into code. '
+                        'Imports must WORK for THIS layout: flat sibling modules import directly '
+                        '(import shapes); use a package prefix ONLY when the manifest really '
+                        'contains that package (__init__.py). Never invent package names; '
+                        'never copy example text into code. '
                         'Plain JSON escaping; keep each file under 250 lines.')
         files, model = aw.fill_files(
             lambda role, system, user, validate: self._validated(role, system, user, validate),
@@ -425,17 +427,20 @@ class PlanExecutor:
                             for o in outcomes if not o.get('ok'))
         plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
                      'current_task': task['id'], 'repair_of': task['id']}
+        allowed_paths = sorted({f['path'] for f in accumulated} | set(task['files']))
         note = (self.json_only + ' The verification checks for task %s fail. Failure output: %s. '
                 'Return ONLY the files you change so the checks pass (fix the implementation first; '
-                'adjust tests only if they assert wrong behavior); changed files must be from %s. '
+                'adjust tests only if they assert wrong behavior). The failing cause often lives in a '
+                'dependency file created by another task — you may change ANY project file from %s. '
                 'Shape: {"files":[{"path":"relative/path","content":"full text"}]}. '
-                'Every import uses the FULL package path. Never claim tests ran.'
-                % (task['id'], failure, sorted(task['files'])))
+                'Imports must work for THIS layout (flat modules import directly); '
+                'never invent package names, never copy example text. Never claim tests ran.'
+                % (task['id'], failure, allowed_paths[:40]))
         data, model = self._validated(
             'developer', note,
             json.dumps({'goal': goal, 'plan': plan_view}, ensure_ascii=False),
             lambda raw: aw.validate_files(raw.get('files') if isinstance(raw, dict) else raw))
-        allowed = set(task['files'])
+        allowed = set(allowed_paths) | set(task['files'])
         files = [f for f in data if f['path'] in allowed]
         # never silent: the caller logs what the model returned out of manifest
         self.last_repair_dropped = sorted({f['path'] for f in data if f['path'] not in allowed})

@@ -291,4 +291,4 @@ def test_generation_prompt_has_no_copyable_import_example():
     from pathlib import Path
     source = Path(planning_mod.__file__).read_text(encoding='utf-8')
     assert 'task_manager.storage' not in source        # no copyable example left
-    assert 'NEVER write it literally' in source        # explicit prohibition kept
+    assert 'never invent package names' in source      # flat-layout guidance kept
