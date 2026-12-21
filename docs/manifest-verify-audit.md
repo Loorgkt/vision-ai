@@ -166,3 +166,74 @@ calculator после деплоя; критерий — отсутствие `f
 **Не делается (честно):** авто-подмена verify-спек (маскировка ошибки плана) —
 спеки или отвергаются с подсказкой, или остаются как есть; удаление «сирот»
 после replan — отдельная тема, вне данного сбоя.
+
+---
+
+# РЕЗУЛЬТАТЫ РЕАЛИЗАЦИИ (план согласован, исправления внедрены)
+
+**Коммит `91a96be` · Деплой `539c50ef-d78a-4ebd-8da0-05727988d6f6` (CI green)**
+**Тесты: 298 passed, 1 skipped** (было 293; +5: 2 юнита F1/F2, S28–S30)
+
+## Изменённые файлы
+
+| Файл | Изменение |
+|---|---|
+| `backend/planning.py` | **F1:** `normalize_board` отвергает `file:X`/`tool:name:path` вне манифеста задачи с подсказкой владельца файла (корректирующий повтор архитектора); **F2:** после `replan` done-задача с непокрытым новым манифестом возвращается в `pending` (оба места replan) |
+| `tests-backend/test_planning.py` | юнит F1 (`test_verify_specs_must_reference_own_manifest`), юнит F2 (`test_replan_regenerates_done_task_with_new_manifest`); 2 фикстуры адаптированы под F1-контракт (`tests:a.py` вместо `file:missing.py` — намерение тестов сохранено) |
+| `tests-backend/test_autonomous.py` | фикстура `bad_board` адаптирована (`tests:x.py`) — намерение «failed ≠ ok» сохранено |
+| `tests-backend/test_worker_integration.py` | S28–S30 (ниже) |
+| `docs/manifest-verify-audit.md` | этот документ |
+
+## Регрессионные тесты (п.7)
+
+| Тест | Проверяет |
+|---|---|
+| `test_verify_specs_must_reference_own_manifest` | F1: спека на чужой/несуществующий файл отвергается с указанием владельца; `tool:` — тоже; свои файлы — проходят |
+| `test_replan_regenerates_done_task_with_new_manifest` | F2: рост манифеста done-задачи после replan → догенерация |
+| `test_s28_cross_task_verify_spec_gets_corrective_retry` | регрессия ЖИВОГО board `1ccde8a8` (t1 verify на файл t2) → corrective retry дошёл до модели (assert по тексту фидбека) → проект завершается |
+| `test_s29_replan_regenerates_done_task_with_new_manifest` | интеграционная F2: сбой генерации → replan → расширенный манифест → файлы догенерированы, всё done |
+| `test_s30_429_mid_batch_leaves_no_manifest_drift` | п.6 аудита: 429 посреди батча → pause → resume → файлы без дублей/потерь, манифест консистентен |
+
+## Реальный запуск на Railway (п.8)
+
+**Прогон `cb1e63cb5d7f4967b2f6ef535b779103`** (та же цель calculator, что дала сломанный board в `1ccde8a8`), deploy `539c50ef`:
+
+```
+phase plan          (board t1–t8, все verify-спеки прошли F1-валидацию)
+phase verify  t1..t8  ok=True (ранний verify прошли ВСЕ 8 задач)
+phase verify-late  t1,t2,t4,t5  ok=False failed=['tests']   (настоящие юнит-тесты)
+phase verify-late  t3,t6,t7,t8  ok=True
+phase diagnostics  root-cause wave: fix t1/t2/t4/t5 (в границах) -> failed
+phase coordinator  integrity report (syntax error в сгенерированном src/calculator.py)
+phase quality / build packaging kind=web_static (passed) / launch (failed)
+finish  done_with_errors, attempts: 1, пауз 0
+```
+
+**Критерии PHASE 2 выполнены (подтверждено живым прогоном):**
+- рассогласований `file:<чужой путь>` **нет ни в одной задаче** (в `1ccde8a8`
+  t1 умер именно на этом на первой же задаче);
+- ранний verify прошли все 8 задач подряд — блокировки цепочки нет;
+- `generate-error`/`replan` не понадобились: план валиден с первого раза;
+- манифесты задач точно соответствуют сгенерированным файлам (без дублей и
+  сирот); 429 в прогоне не участвовал (`attempts: 1`).
+
+**Остаточные падения — иного класса (честно, не маскируются):** 4 задачи
+провалили ПОЗДНИЕ реальные тесты (качество кода/тестов бесплатной модели:
+синтаксическая ошибка в `src/calculator.py`, missing-export в `src/errors.py`),
+launch-проба не прошла. Это ограничение внешней модели на этапе генерации
+кода, а не рассогласование Manifest ↔ Verify. Авто-ремонт (repair-волны +
+root-cause волна) отработал в границах и не скрыл результат.
+
+## Проверки аудита — итоговые ответы (после фикса)
+
+1. **Путь Manifest** — см. таблицу §1; изменения не затронули конвейер.
+2. **Причина `calculator_test.py`** — устранена на план-времени (F1) + S28.
+3. **Мутации манифеста** — по-прежнему нет (заморожен); окно роста манифеста
+   через replan закрыто (F2).
+4. **Stale verify** — ранний `file:`/`tool:` больше не может ссылаться на
+   поздние файлы (F1); окно replan закрыто (F2); `verify_log` не
+   восстанавливается из чекпоинта — зафиксировано как известная мелочь
+   (поздняя фаза перепроверяет done-задачи и пишет свежие outcomes).
+5. **Checkpoint/Resume** — консистентность подтверждена; S30 закрепляет
+   поведение файлов/манифеста при паузе посреди генерации.
+6. **429 → рассогласование** — прямого канала нет (доказано кодом + S30).
