@@ -791,11 +791,23 @@ def run_autonomous(goal, options, gateway, work_root, executor_factory=None,
                         hypotheses=[h['hypothesis'][:80] for h in evidence['hypotheses'][:2]])
 
             def repair_fn(attempt, files, outcomes, evidence=evidence, task=task):
+                contract_note = ''
+                try:
+                    import contract as _contract
+                    verdict = _contract.check_contracts(files)
+                    relevant = [v for v in verdict['violations']
+                                if v['path'] in set(task['files'])
+                                or set(v.get('related') or []) & set(task['files'])]
+                    if relevant:
+                        contract_note = '\n' + _contract.contract_summary(relevant)[:1500]
+                except Exception:
+                    contract_note = ''
                 note = ('Task %s fails. Root cause analysis: %s. Failure: %s. '
                         'Return ONLY changed files from %s. '
                         'Shape: {"files":[{"path":"relative/path","content":"full text"}]}.'
                         % (task['id'], [h['hypothesis'] for h in evidence['hypotheses'][:2]],
-                           [str(o.get('detail', ''))[:200] for o in outcomes], sorted(task['files'])))
+                           [str(o.get('detail', ''))[:200] for o in outcomes], sorted(task['files']))
+                        + contract_note)
                 try:
                     data, _model = planner._validated(
                         'debugger', note,

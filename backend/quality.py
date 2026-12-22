@@ -153,10 +153,13 @@ def architecture_report(files):
                               'manage.py', 'package.json', 'pyproject.toml', 'setup.py', '__main__.py')
                   if p in paths), None)
     if entry is None:
-        # a module with a __main__ guard is a real runnable entry point
+        # a module with a __main__ guard is a real runnable entry point; so is
+        # a CLI script that parses argv at top level (argparse fetch.py - R4)
         for f in files:
-            if f['path'].endswith('.py') and re.search(
-                    r'if __name__\s*==\s*[\'"]__main__[\'"]', f['content']):
+            if f['path'].endswith('.py') and (
+                    re.search(r"if __name__\s*==\s*['\"]__main__['\"]", f['content'])
+                    or 'argparse.ArgumentParser' in (f['content'] or '')
+                    or 'sys.argv' in (f['content'] or '')):
                 entry = f['path']
                 break
     imported = {m for v in graph.values() for m in v.get('internal', ())}
@@ -174,6 +177,15 @@ def architecture_report(files):
 
 
 # ---------------- performance (trusted executor only) ----------------
+
+def _is_test_path(path):
+    """Mirror of planning._is_test_path — test-adjacent paths are excluded
+    from application launch probes and import smokes."""
+    return ('tests/' in path or path.startswith('test_') or '/test_' in path
+            or path == 'tests.py' or path.startswith('tests\\') or '/tests/' in path
+            or path.startswith('benchmark/') or '/__tests__/' in path
+            or path.startswith('__tests__/'))
+
 
 def _detect_service(files):
     paths = {f['path']: f['content'] for f in files}
@@ -344,15 +356,21 @@ if mode == 'run':
     child = subprocess.Popen([sys.executable, target], stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE)
     try:
-        _out, err = child.communicate(timeout=10)
+        out, err = child.communicate(timeout=10)
         code = child.returncode
     except subprocess.TimeoutExpired:
         child.kill()
-        _out, err = child.communicate()
+        out, err = child.communicate()
         code = 'still-running'
+    out = out.decode('utf-8', 'replace')
     err = err.decode('utf-8', 'replace')
-    ok = (code == 0) or (code == 'still-running' and 'Traceback' not in err)
-    print('LAUNCH_RUN', code, 'TRACE' if 'Traceback' in err else 'CLEAN')
+    # REAL PROJECT VALIDATION: a started process is "launched" unless it
+    # actually crashed. CLI tools legitimately exit 1/2 with a usage line and
+    # no traceback (argparse) — R4's fetch probe does exactly that.
+    crashed = 'Traceback' in err
+    cliish = ('usage' in (out + err).lower() or 'unknown command' in (out + err).lower())
+    ok = (not crashed) and (code == 'still-running' or code == 0 or (code in (1, 2) and cliish))
+    print('LAUNCH_RUN', code, 'TRACE' if crashed else ('CLEAN-CLI' if cliish else 'CLEAN'))
     if not ok:
         print('LAUNCH_ERR', err[-300:])
     sys.exit(0 if ok else 1)
@@ -364,6 +382,33 @@ if mode == 'import':
     print('LAUNCH_IMPORT', run.returncode, 'TRACE' if 'Traceback' in err else 'CLEAN')
     if run.returncode != 0:
         print('LAUNCH_ERR', err[-300:])
+    sys.exit(0 if run.returncode == 0 else 1)
+
+if mode == 'import-all':
+    # target = comma-separated module names. Import every one; report the
+    # first real failure. This catches broken cross-module imports inside the
+    # project that a single-entry probe never touches (R1's gui_app case).
+    modules = [m.strip() for m in target.split(',') if m.strip()]
+    code = ("import importlib, sys\n"
+            "mods = %r\n"
+            "failed, exits = [], []\n"
+            "for m in mods:\n"
+            "    try:\n"
+            "        importlib.import_module(m)\n"
+            "    except SystemExit as e:\n"
+            "        exits.append('%%s: cli-exit %%s' %% (m, e.code))\n"
+            "    except BaseException as e:\n"
+            "        failed.append('%%s: %%r' %% (m, e))\n"
+            "print('IMPORT_ALL', len(mods) - len(failed), 'OK,', len(failed), 'FAILED')\n"
+            "for f in failed:\n"
+            "    print('IMPORT_FAIL', f)\n"
+            "for x in exits:\n"
+            "    print('IMPORT_EXIT', x)\n"
+            "sys.exit(1 if failed else 0)\n" % modules)
+    run = subprocess.run([sys.executable, '-c', code],
+                         capture_output=True, timeout=60)
+    out = run.stdout.decode('utf-8', 'replace') + run.stderr.decode('utf-8', 'replace')
+    print('LAUNCH_IMPORT_ALL', run.returncode, out[-600:])
     sys.exit(0 if run.returncode == 0 else 1)
 
 print('LAUNCH_ERR', 'unknown probe mode')
@@ -395,18 +440,38 @@ def launch_check(files, executor_factory, engine_checks=None):
         return {'status': 'not_required', 'detail': 'no application entry point to launch'}
     service = _detect_service(files)
     if service:
-        mode, target = 'service', service
+        primary = ('service', service)
     elif entry == 'index.html':
-        mode, target = 'serve', 'index.html'
+        primary = ('serve', 'index.html')
     elif entry.endswith('.py'):
-        content = next(f['content'] for f in files if f['path'] == entry)
-        if re.search(r'if __name__\s*==\s*[\'"]__main__[\'"]', content):
-            mode, target = 'run', entry
-        else:
-            mode, target = 'import', entry[:-3].replace('/', '.')
+        primary = ('run', entry)
     else:
         return {'status': 'not_required',
                 'detail': 'entry %s has no launchable runtime in this environment' % entry}
+
+    # REAL PROJECT VALIDATION: every __main__ entry point gets a real run
+    # probe (up to 3, the architecture entry first), and every project python
+    # module gets an import smoke — one broken cross-module import is a launch
+    # failure, not a cosmetic note.
+    main_guard = re.compile(r"if __name__\s*==\s*['\"]__main__['\"]")
+    entries = [entry]
+    for f in files:
+        if f['path'].endswith('.py') and f['path'] not in entries \
+                and main_guard.search(f['content'] or '') and not _is_test_path(f['path']):
+            entries.append(f['path'])
+    entries = entries[:3]
+    modules = sorted({f['path'][:-3].replace('/', '.') for f in files
+                      if f['path'].endswith('.py') and not _is_test_path(f['path'])
+                      and f['path'] != '_launch_probe.py'})
+    if primary[0] == 'run':
+        entry_content = next(f['content'] for f in files if f['path'] == entry)
+        runnable = (main_guard.search(entry_content)
+                    or 'argparse.ArgumentParser' in entry_content
+                    or 'sys.argv' in entry_content)
+        if not runnable:
+            modules.append(entry[:-3].replace('/', '.'))
+            entries = entries[1:]  # not a real entry - smoke-import it instead
+
     project_dir = Path(tempfile.mkdtemp(prefix='quality_launch_'))
     for f in files:
         dest = project_dir / f['path']
@@ -414,15 +479,44 @@ def launch_check(files, executor_factory, engine_checks=None):
         dest.write_text(f['content'])
     (project_dir / '_launch_probe.py').write_text(LAUNCH_PROBE)
     executor = executor_factory(project_dir)
-    result = executor.run([sys.executable, '_launch_probe.py', mode, target])
-    out = ((result.stdout or '') + '\n' + (result.stderr or '')).strip()
-    detail = '%s probe: %s' % (mode, out[-240:] or ('exit %s' % result.exit_code))
-    if result.exit_code == 0 and not result.timed_out:
-        return {'status': 'passed', 'detail': detail, 'mode': mode}
-    if ('unreachable' in out.lower() or 'network is unreachable' in out.lower()):
-        return {'status': 'limited', 'detail': detail,
-                'reason': 'sandbox network isolation prevents the launch probe'}
-    return {'status': 'failed', 'detail': detail, 'mode': mode}
+
+    probes = []
+
+    def _probe(mode, target):
+        result = executor.run([sys.executable, '_launch_probe.py', mode, target])
+        out = ((result.stdout or '') + '\n' + (result.stderr or '')).strip()
+        ok = result.exit_code == 0 and not result.timed_out
+        probes.append({'mode': mode, 'target': target, 'ok': ok, 'out': out[-200:]})
+        return ok, out
+
+    if primary[0] in ('service', 'serve'):
+        ok, out = _probe(*primary)
+        if 'unreachable' in out.lower():
+            return {'status': 'limited',
+                    'detail': '%s probe: %s' % (primary[0], out[-240:]),
+                    'reason': 'sandbox network isolation prevents the launch probe',
+                    'probes': probes}
+        status = 'passed' if ok else 'failed'
+    else:
+        status = 'passed'
+        if modules:
+            ok, out = _probe('import-all', ','.join(modules))
+            if not ok:
+                status = 'failed'
+        for target in entries:
+            ok, out = _probe('run', target)
+            if not ok:
+                if 'unreachable' in out.lower() and status == 'passed':
+                    status = 'limited'
+                else:
+                    status = 'failed'
+
+    detail = '; '.join('%s %s: %s' % (p['mode'], p['target'], 'ok' if p['ok'] else p['out'][-80:])
+                       for p in probes)[:300] or 'no probe executed'
+    result = {'status': status, 'detail': detail,
+              'mode': '+'.join(p['mode'] for p in probes) or 'none',
+              'probes': probes}
+    return result
 
 
 # ---------------- aggregation ----------------

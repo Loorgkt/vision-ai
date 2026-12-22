@@ -104,56 +104,12 @@ def run_parallel(batch, work_fn, max_workers=MAX_WORKERS):
 
 def verify_interfaces(files, design=None):
     """Cross-component contracts: every imported project module exists and
-    every `from X import name` finds `name` in module X (AST level)."""
-    by_path = {f['path']: f['content'] for f in files}
-    modules = {p[:-3].replace('/', '.'): p for p in by_path if p.endswith('.py')}
-    problems = []
-    for path, content in by_path.items():
-        if not path.endswith('.py'):
-            continue
-        try:
-            tree = ast.parse(content)
-        except SyntaxError as error:
-            problems.append({'kind': 'syntax', 'path': path, 'detail': str(error)[:120]})
-            continue
-        exported = set()
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                exported.add(node.name)
-            elif isinstance(node, ast.Assign):
-                for t in node.targets:
-                    if isinstance(t, ast.Name):
-                        exported.add(t.id)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module:
-                top = node.module.split('.')[0]
-                if node.module in modules or top in ('__future__',) or \
-                        any(node.module.startswith(m + '.') for m in modules):
-                    target = modules.get(node.module)
-                    if target:
-                        target_tree = None
-                        try:
-                            target_tree = ast.parse(by_path[target])
-                        except SyntaxError:
-                            continue
-                        target_names = set()
-                        for tnode in target_tree.body:
-                            if isinstance(tnode, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                                target_names.add(tnode.name)
-                            elif isinstance(tnode, ast.Assign):
-                                for t in tnode.targets:
-                                    if isinstance(t, ast.Name):
-                                        target_names.add(t.id)
-                        for alias in node.names:
-                            if alias.name != '*' and target_names and alias.name not in target_names:
-                                problems.append({'kind': 'missing-export', 'path': path,
-                                                 'detail': '%s imports %s from %s — not exported'
-                                                           % (path, alias.name, node.module)})
-                else:
-                    import_names = [m for m in modules if m.split('.')[0] == top]
-                    if not import_names:
-                        pass  # external dependency — quality's import graph covers it
-    return {'ok': not problems, 'problems': problems[:30]}
+    every `from X import name` finds `name` in module X (AST level), plus
+    attribute and class-level interface checks. Implementation lives in
+    backend.contract (single source of truth for contract validation)."""
+    import contract as _contract
+    problems = _contract.interface_problems(files)
+    return {'ok': not problems, 'problems': problems}
 
 
 def merge_results(task_outputs):

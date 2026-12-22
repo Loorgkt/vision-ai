@@ -638,7 +638,10 @@ def test_scenario_14_failed_repair_ends_honestly(monkeypatch, tmp_path):
     result = job['result']
     assert result['ok'] is False
     history = result['repair_history']
-    assert len(history) >= 2                        # bounded attempts, all logged
+    # bounded attempts, all logged; the no-progress guard may stop after the
+    # first proven identical repair (task: prevent endless repair loops)
+    assert len(history) >= 1
+    assert all('attempt' in h for h in history)
     assert any(h['task'] == 't_calc' for h in history)
     assert result['failure_category'] in ('verification_failed',
                                           'tests_missing',

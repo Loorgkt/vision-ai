@@ -25,6 +25,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import agent_workflow as aw  # noqa: E402
 import knowledge as kn  # noqa: E402
 import tools_registry as tr  # noqa: E402
+import contract as contract_mod  # noqa: E402
+import multi_agent  # noqa: E402
 
 
 class PlanningError(aw.WorkflowError):
@@ -490,10 +492,20 @@ class PlanExecutor:
                 pass  # best-effort side checkpoint
         plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
                      'current_task': task['id']}
+        # Multi-Agent dispatch: the manifest goes to its specialist profile and
+        # every prompt embeds the SAME interface contract (consistent APIs).
+        self.last_agent = multi_agent.agent_for_paths(manifest)
+        try:
+            ctx_result = contract_mod.check_contracts(
+                accumulated or [], planned=set(manifest) | {f['path'] for f in accumulated or []})
+            agent_note = multi_agent.agent_guidance(self.last_agent,
+                                                    context=ctx_result['context'])
+        except Exception:
+            agent_note = multi_agent.agent_guidance(self.last_agent)
         knowledge = kn.knowledge_context('%s %s %s' % (goal, task.get('title', ''),
                                                        ' '.join(manifest)))
         self.last_knowledge = knowledge
-        small_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY '
+        small_prompt = (agent_note + ' Shape: {"files":[{"path":"relative/path","content":"full text"}]} with EXACTLY '
                         'the files requested in "generate_only", consistent with "files_done". '
                         'Hermetic tests (tempfile, port 0). No secrets; never claim tests ran. '
                         'Imports must WORK for THIS layout: flat sibling modules import directly '
@@ -501,7 +513,7 @@ class PlanExecutor:
                         'contains that package (__init__.py). Never invent package names; '
                         'never copy example text into code. '
                         'Plain JSON escaping; keep each file under 250 lines.')
-        batch_prompt = (' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY '
+        batch_prompt = (agent_note + ' Shape: {"files":[{"path":"relative/path","content":"full text"}]}. Generate ONLY '
                         'the files in "generate_only" — exactly those paths, complete contents. '
                         'Imports must WORK for THIS layout: flat sibling modules import directly '
                         '(import shapes); use a package prefix ONLY when the manifest really '
@@ -529,7 +541,36 @@ class PlanExecutor:
         plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
                      'current_task': task['id'], 'repair_of': task['id']}
         allowed_paths = sorted({f['path'] for f in accumulated} | set(task['files']))
-        note = (self.json_only + ' The verification checks for task %s fail. Failure output: %s. '
+        # Smart Repair context: contract violations + the interfaces of related
+        # files, so the model sees BOTH sides of a broken cross-file contract.
+        context_note = ''
+        try:
+            contract_result = contract_mod.check_contracts(accumulated)
+            violations = [v for v in contract_result['violations']
+                          if v['path'] in set(task['files'])]
+            related_paths = set()
+            for v in contract_result['violations']:
+                if v['path'] in set(task['files']):
+                    related_paths.update(v.get('related') or [])
+            ctx = contract_result['context']
+            for pth in task['files']:
+                related_paths.update(ctx.get('imported_by', {}).get(pth, []))
+                related_paths.update(ctx.get('modules', {}).get(pth, {}).get(
+                    'imports_resolved', []))
+            related_paths.discard(None)
+            from project_context import public_api, render_contract
+            parts = [contract_mod.contract_summary(violations),
+                     render_contract(ctx, limit_files=12)]
+            contents = [f for f in accumulated if f['path'] in related_paths][:3]
+            for f in contents:
+                body = '\n'.join(f['content'].splitlines()[:120])
+                parts.append('RELATED FILE %s (adjust both sides if the contract is wrong):\n%s'
+                             % (f['path'], body))
+            context_note = '\n\n'.join(x for x in parts if x)
+        except Exception:
+            context_note = ''
+        note = (multi_agent.mission('debugger') + '\n\n' + self.json_only +
+                ' The verification checks for task %s fail. Failure output: %s. '
                 'Return ONLY the files you change so the checks pass (fix the implementation first; '
                 'adjust tests only if they assert wrong behavior). The failing cause often lives in a '
                 'dependency file created by another task — you may change ANY project file from %s. '
@@ -539,7 +580,8 @@ class PlanExecutor:
                 % (task['id'], failure, allowed_paths[:40]))
         data, model = self._validated(
             'developer', note,
-            json.dumps({'goal': goal, 'plan': plan_view}, ensure_ascii=False),
+            json.dumps({'goal': goal, 'plan': plan_view,
+                        'project_context': context_note[:6000]}, ensure_ascii=False),
             lambda raw: aw.validate_files(raw.get('files') if isinstance(raw, dict) else raw))
         allowed = set(allowed_paths) | set(task['files'])
         files = [f for f in data if f['path'] in allowed]
@@ -651,6 +693,7 @@ class PlanExecutor:
                 have |= {f['path'] for f in task_files}
                 save_checkpoint()
                 emit({'phase': 'generate', 'task': task['id'], 'files': missing, 'model': model,
+                               'agent': getattr(self, 'last_agent', None),
                                'knowledge_attached': bool(getattr(self, 'last_knowledge', ''))})
             outcomes = run_verify([s for s in task['verify'] if s != 'tests'],
                                  accumulated, self.executor_factory, scope=task['files'])
@@ -707,6 +750,19 @@ class PlanExecutor:
                     scope = _test_scope_for(task['files'], accumulated) + list(task['files'])
                     checks = checks + run_verify(['tests'], accumulated,
                                                  self.executor_factory, scope=scope)
+                # API contract validation: cross-file interface violations that
+                # belong to this task are repairable failures, surfaced BEFORE
+                # launch (missing exports, wrong arity, frontend/backend drift)
+                try:
+                    contract_result = contract_mod.check_contracts(accumulated)
+                    owned = [v for v in contract_result['violations']
+                             if v['path'] in set(task['files'])]
+                    for v in owned[:6]:
+                        checks.append({'spec': 'contract', 'ok': False,
+                                       'status': 'failed', 'detail': v['detail'],
+                                       'kind': v['kind'], 'related': v['related']})
+                except Exception:
+                    pass  # contract validation never blocks verification
                 return checks
 
             outcomes = recheck()
@@ -723,6 +779,17 @@ class PlanExecutor:
                              'failed_before': failed_before, 'result': 'no fix returned'})
                         break
                     overlay = {f['path']: f for f in fixed}
+                    # no-progress guard: identical bytes = the model changed
+                    # nothing — stop instead of burning the remaining attempts
+                    before = {f['path']: f['content'] for f in accumulated}
+                    if all(before.get(f['path']) == f['content'] for f in fixed):
+                        self.repair_history.append(
+                            {'task': task['id'], 'attempt': attempt + 1,
+                             'files': sorted(overlay), 'failed_before': failed_before,
+                             'result': 'no change returned — stopped (no progress)'})
+                        emit({'phase': 'repair-nochange', 'task': task['id'],
+                                      'attempt': attempt + 1})
+                        break
                     accumulated = [overlay.get(f['path'], f) for f in accumulated] + \
                                   [f for f in fixed if f['path'] not in {x['path'] for x in accumulated}]
                     emit({'phase': 'repair', 'task': task['id'], 'model': model,
