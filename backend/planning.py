@@ -196,6 +196,15 @@ def ready_tasks(board):
             if t['status'] == 'pending' and all(status[d] == 'done' for d in t['deps'])]
 
 
+def _is_test_path(path):
+    """True for python test modules. Accepts the pytest conventions
+    test_*.py and *_test.py plus plain tests.py — a file named tests.py was
+    silently ignored by the old 'test_' prefix check, which left its tests
+    'not_run' and made repair waves blind (capability benchmark R5)."""
+    name = Path(path).name
+    return name.endswith('.py') and (name.startswith('test') or name.endswith('_test.py'))
+
+
 def run_verify(verify, files, executor_factory=None, scope=None):
     """Real verification: file presence, registry tools, real unittest runs.
 
@@ -252,13 +261,13 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                 wanted = None
             if wanted is None:
                 modules = [p[:-3].replace('/', '.') for p in by_path
-                           if Path(p).name.startswith('test_')]
+                           if _is_test_path(p)]
                 if not modules:
                     # Specification: missing tests are NEVER success. They are
                     # 'not_run' — failing when testable code exists, and an
                     # honest not-applicable note for assets/config only.
                     testable = [p for p in by_path
-                                if p.endswith('.py') and not Path(p).name.startswith('test_')
+                                if p.endswith('.py') and not _is_test_path(p)
                                 and Path(p).name != '__init__.py']
                     if testable:
                         outcomes.append({'spec': spec, 'ok': False, 'status': 'not_run',
@@ -271,11 +280,11 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                 argv = [sys.executable, '-m', 'unittest'] + modules
             else:
                 modules = [p[:-3].replace('/', '.') for p in wanted
-                           if p in by_path and Path(p).name.startswith('test_')]
+                           if p in by_path and _is_test_path(p)]
                 if not modules:
                     candidates = wanted if wanted else list(by_path)
                     testable = [p for p in candidates
-                                if p.endswith('.py') and not Path(p).name.startswith('test_')
+                                if p.endswith('.py') and not _is_test_path(p)
                                 and Path(p).name != '__init__.py']
                     if not testable:
                         outcomes.append({'spec': spec, 'ok': True, 'status': 'not_run',
@@ -325,9 +334,9 @@ def component_checks(task_files, all_files):
 def _test_scope_for(task_files, all_files):
     """Tests that belong to a task: its own test files plus accumulated tests
     that import the task's modules (cross-file test layout is common)."""
-    own = [p for p in task_files if Path(p).name.startswith('test_')]
+    own = [p for p in task_files if _is_test_path(p)]
     module_refs = {p[:-3].replace('/', '.'): Path(p).stem for p in task_files
-                   if p.endswith('.py') and not Path(p).name.startswith('test_')}
+                   if p.endswith('.py') and not _is_test_path(p)}
     if not module_refs:
         return own
     import ast as _ast
@@ -342,7 +351,7 @@ def _test_scope_for(task_files, all_files):
     extra = []
     for f in all_files:
         path = f['path']
-        if path in task_files or not Path(path).name.startswith('test_'):
+        if path in task_files or not _is_test_path(path):
             continue
         try:
             tree = _ast.parse(f['content'])

@@ -348,3 +348,40 @@ def test_replan_regenerates_done_task_with_new_manifest(tmp_path):
     assert paths == ['a.py', 'b.py', 'helper.py'], paths
     statuses = {t['id']: t['status'] for t in state['board']['tasks']}
     assert statuses == {'t1': 'done', 't2': 'done'}, statuses
+
+
+def test_verify_runs_tests_py_module_and_reports_result():
+    """Regression (capability benchmark R5): a test module named tests.py must be
+    EXECUTED. The old 'test_' prefix detector reported 'no test modules exercise
+    this task code' and never ran the tests, leaving repair waves blind."""
+    import subprocess
+    import types
+
+    class RealExec:
+        def __init__(self, project_dir):
+            self.project_dir = project_dir
+
+        def run(self, argv):
+            proc = subprocess.run(argv, cwd=self.project_dir, capture_output=True,
+                                  text=True, timeout=120)
+            return types.SimpleNamespace(exit_code=proc.returncode, timed_out=False,
+                                         stdout=proc.stdout, stderr=proc.stderr)
+
+    files = [
+        {'path': 'calc.py', 'content': 'def add(a, b):\n    return a + b\n'},
+        {'path': 'tests.py', 'content': (
+            'import unittest\nfrom calc import add\n\n'
+            'class T(unittest.TestCase):\n'
+            '    def test_add(self):\n'
+            '        self.assertEqual(add(1, 2), 3)\n')},
+    ]
+    outcomes = planning.run_verify(['tests'], files, executor_factory=RealExec)
+    tests = {o['spec']: o for o in outcomes}['tests']
+    assert tests['status'] == 'passed', tests
+    assert tests['ok'] is True
+
+    bad = [dict(files[0]),
+           {'path': 'tests.py', 'content': files[1]['content'].replace('3)', '4)')}]
+    outcomes = planning.run_verify(['tests'], bad, executor_factory=RealExec)
+    tests = {o['spec']: o for o in outcomes}['tests']
+    assert tests['status'] == 'failed', tests
