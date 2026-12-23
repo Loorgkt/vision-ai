@@ -237,3 +237,29 @@ def test_finish_reason_length_raises_model_output_error(monkeypatch):
     monkeypatch.setattr(m.time,'sleep',lambda _:None)
     g=m.FreeModelGateway(models=('nvidia/nemotron-3.5-lightning',));g.opener=Opener()
     with pytest.raises(m.ModelOutputError,match='truncated'):g.complete('developer','s','u')
+
+
+# ---- P4: model output hardening (Smart Repair Engine fix) ----
+
+def test_validate_files_accepts_flat_map_and_files_shapes():
+    flat = {'a.py': 'x = 1\n', 'b/c.js': 'let x = 1;'}
+    got = m.validate_files(flat)
+    assert [f['path'] for f in got] == ['a.py', 'b/c.js']
+    wrapped = m.validate_files({'files': [{'path': 'a.py', 'content': 'x = 1\n'}]})
+    assert wrapped[0]['content'] == 'x = 1\n'
+
+
+def test_normalize_mixed_literal_newlines_recovers_syntax():
+    import ast
+    broken = 'def f():\n    return 1\\nprint(f())'  # mixed real + literal \n
+    with pytest.raises(SyntaxError):
+        ast.parse(broken)
+    fixed = m.normalize_model_newlines('app.py', broken)
+    assert '\\n' not in fixed
+    ast.parse(fixed)  # recovered — the challenge app.py corruption class
+
+
+def test_normalize_keeps_parseable_content_untouched():
+    good = 'x = "a\\nb"\nprint(x)\n'  # legitimate escapes inside a string
+    assert m.normalize_model_newlines('app.py', good) == good
+    assert m.normalize_model_newlines('style.css', 'a{\\n}') == 'a{\\n}'

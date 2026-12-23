@@ -235,10 +235,26 @@ def parse_json(text):
 
 
 def normalize_model_newlines(path,content):
-    # Models sometimes emit one-line source with literal \n escapes. For python
-    # files with no real line breaks this is always the artifact, so undo it.
-    if path.endswith('.py') and '\n' not in content and '\\n' in content:
-        return content.replace('\\n','\n').replace('\\t','\t')
+    # Models sometimes emit source with literal \n escapes (mixed with some real
+    # newlines — the artifact that corrupted app.py in the Real Autonomy
+    # Challenge). Policy: NEVER touch content that parses; only when a python
+    # file has a syntax error, try the literal-unescape and keep it if that
+    # parses. Legitimate escapes inside strings are safe because the unescaped
+    # variant is used only when it fixes syntax and the original did not parse.
+    if not path.endswith('.py'):
+        return content
+    try:
+        ast.parse(content, filename=path)
+        return content
+    except (SyntaxError, RecursionError, MemoryError, ValueError, TypeError):
+        pass
+    unescaped = content.replace('\\n','\n').replace('\\t','\t')
+    if unescaped != content:
+        try:
+            ast.parse(unescaped, filename=path)
+            return unescaped
+        except (SyntaxError, RecursionError, MemoryError, ValueError, TypeError):
+            pass
     return content
 
 
@@ -304,13 +320,20 @@ def normalize_plan(data):
 
 
 def validate_files(files):
+    # Tolerated model reply shapes (P4: invalid JSON/shape never corrupts work):
+    # a plain list of {path, content}, {"files": [...]}, or a flat map
+    # {"path": "content"} (the observed generate-error shape in the challenge).
+    if isinstance(files, dict):
+        files = files.get('files') if 'files' in files else [
+            {'path': str(k), 'content': v} for k, v in files.items()
+            if isinstance(v, str)]
     if not isinstance(files,list) or not 1<=len(files)<=MAX_FILES:raise WorkflowError('Invalid number of files')
     seen=set();clean=[];total=0
     for f in files:
         if not isinstance(f,dict) or set(f)!={'path','content'}:raise WorkflowError('Invalid file object')
         path,content=f['path'],f['content']
-        content=normalize_model_newlines(path,content)
         if not isinstance(path,str) or not isinstance(content,str):raise WorkflowError('Invalid file fields')
+        content=normalize_model_newlines(path,content)
         if not _safe_path(path):raise WorkflowError('Unsafe file path')
         if path in seen:raise WorkflowError('Duplicate file path')
         size=len(content.encode('utf-8'));total+=size

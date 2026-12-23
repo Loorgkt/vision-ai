@@ -79,11 +79,13 @@ class Fake:
         self.responses = responses
         self.roles = []
         self.contexts = {}
+        self.systems = {}
         self.counts = {}
 
     def complete(self, role, system, user):
         self.roles.append(role)
         self.contexts.setdefault(role, []).append(user)
+        self.systems.setdefault(role, []).append(system)
         n = self.counts.get(role, 0)
         self.counts[role] = n + 1
         script = self.responses.get(role, ['Review: untested runtime risks remain.'])

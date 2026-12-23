@@ -13,6 +13,7 @@ restart (statuses are preserved; done tasks are never re-executed).
 """
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -207,6 +208,124 @@ def _is_test_path(path):
     return name.endswith('.py') and (name.startswith('test') or name.endswith('_test.py'))
 
 
+# ---- Smart Repair context (P2) and failure reporting (P3) helpers ----
+_IMPORT_LINE_RE = re.compile(r'^\s*(?:from\s+([\w.]+)|import\s+([\w.]+))', re.M)
+REPAIR_NEW_FILE_EXTS = ('.py', '.js', '.mjs', '.css', '.html', '.json', '.txt', '.md')
+MAX_NEW_FILES_PER_REPAIR = 3
+
+
+def _excerpt_failures(output, limit=2500):
+    """P3: pull failing test names, tracebacks and assert(expected/actual)
+    blocks out of a unittest log; passing noise is dropped. Bounded output —
+    the repair context gets the error, not the whole log."""
+    text = str(output or '')
+    starts = [m.start() for m in re.finditer(r'^(?:FAIL|ERROR): ', text, re.M)]
+    blocks = []
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(text)
+        block = re.split(r'\nRan \d+ test|\n={10,}', text[start:end], maxsplit=1)[0]
+        blocks.append(block.strip())
+    tail = [ln for ln in text.splitlines()[-4:] if ln.strip()
+            and (ln.startswith('FAILED') or ln.startswith('OK') or 'Ran ' in ln)]
+    excerpt = '\n'.join(blocks[:6] + tail)
+    return excerpt[:limit] if excerpt.strip() else text[-min(limit, 400):]
+
+
+def _failure_report(outcomes, limit=3000):
+    """P3: structured failure summary — check name, error text/traceback,
+    expected-vs-actual (assert lines), related files. Bounded."""
+    parts = []
+    for o in outcomes:
+        if o.get('ok'):
+            continue
+        head = 'CHECK %s [%s]' % (o.get('spec'), o.get('status') or 'failed')
+        detail = str(o.get('detail') or '')
+        parts.append(head + '\n' + detail[:1100])
+        if o.get('related'):
+            parts.append('RELATED: %s' % ', '.join(str(r) for r in o['related'][:6]))
+    return '\n'.join(parts)[:limit]
+
+
+def _related_paths(ctx, seed_paths, depth=2):
+    """P2: import-graph neighbours of the seed files in BOTH directions
+    (who imports them, what they import) up to `depth` hops."""
+    modules = ctx.get('modules') or {}
+    imported_by = ctx.get('imported_by') or {}
+    related, frontier = set(), set(seed_paths)
+    for _ in range(depth):
+        nxt = set()
+        for p in frontier:
+            nxt.update(imported_by.get(p) or [])
+            nxt.update((modules.get(p) or {}).get('imports_resolved') or [])
+        nxt -= frontier
+        nxt.discard(None)
+        related |= nxt
+        frontier = nxt
+        if not frontier:
+            break
+    related -= set(seed_paths)
+    return related
+
+
+def _db_schema_note(files, limit=1800):
+    """P2: the SQL schema as the project declares it — every module must agree
+    with these table names/columns."""
+    chunks = []
+    for f in files:
+        for m in re.finditer(r'CREATE\s+TABLE[^;]*', f['content'], re.I):
+            chunks.append('%s: %s' % (f['path'], ' '.join(m.group(0).split())[:240]))
+    return ('DB SCHEMA (all modules must agree with this):\n' + '\n'.join(chunks)[:limit]
+            if chunks else '')
+
+
+def _repair_file_linked(path, content, kept_texts, known_paths):
+    """P1 purpose check: a NEW repair file must serve the fix — either the
+    edited files import it, or it imports project modules (helper extraction).
+    Test modules are admitted by the caller (their purpose is testing)."""
+    tail = path[:-3].replace('/', '.').rsplit('.', 1)[-1] if path.endswith('.py') \
+        else Path(path).stem
+    for text in kept_texts:
+        for m in _IMPORT_LINE_RE.finditer(text):
+            mod = m.group(1) or m.group(2) or ''
+            if tail and (mod == tail or mod.endswith('.' + tail)):
+                return True
+    if path.endswith('.py'):
+        for m in _IMPORT_LINE_RE.finditer(content):
+            mod = (m.group(1) or m.group(2) or '').split('.')[0]
+            if mod and (mod + '.py' in known_paths
+                        or any(k.endswith('/' + mod + '.py') for k in known_paths)):
+                return True
+    return False
+
+
+def overlay_signature(files):
+    """Stable identity of a repair overlay (paths + contents)."""
+    import hashlib
+    blob = '\0'.join('%s\0%s' % (f['path'], f['content'])
+                     for f in sorted(files, key=lambda x: x['path']))
+    return hashlib.sha1(blob.encode('utf-8')).hexdigest()
+
+
+def _validate_files_strict(raw):
+    """P4 REPAIR gate: shape validation (tolerant to flat-map replies) PLUS a
+    syntax check for python files. A repair overlay whose .py does not parse
+    is a content error — call_validated gives the model one corrective retry
+    and NOTHING broken is ever written over existing files. (Generation of NEW
+    files keeps the classic flow: component checks catch syntax problems and
+    the repair wave fixes them.)"""
+    files = aw.validate_files(raw)
+    for f in files:
+        if f['path'].endswith('.py'):
+            try:
+                ast.parse(f['content'], filename=f['path'])
+            except (SyntaxError, RecursionError, MemoryError, ValueError) as error:
+                raise aw.ModelOutputError(
+                    'python syntax error in %s: %s — return this file with '
+                    'valid syntax (real newlines, plain JSON escaping)'
+                    % (f['path'], str(error).split('\n')[0][:160])) from error
+    return files
+
+
 def run_verify(verify, files, executor_factory=None, scope=None):
     """Real verification: file presence, registry tools, real unittest runs.
 
@@ -261,6 +380,7 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                 wanted = list(scope)
             else:
                 wanted = None
+            fallback_note = ''
             if wanted is None:
                 modules = [p[:-3].replace('/', '.') for p in by_path
                            if _is_test_path(p)]
@@ -291,17 +411,34 @@ def run_verify(verify, files, executor_factory=None, scope=None):
                     if not testable:
                         outcomes.append({'spec': spec, 'ok': True, 'status': 'not_run',
                                          'detail': 'no testable code in scope (assets/config only)'})
-                    else:
+                        continue
+                    # Bug #4 fix (challenge failure cause): a task whose tests
+                    # live in OTHER modules (integration suites that speak HTTP
+                    # without importing the code) must not burn repair attempts
+                    # on 'tests not run'. Fall back to the project's REAL test
+                    # modules — strictly more real testing, never a fake pass;
+                    # a testless project is still honestly 'not_run'.
+                    all_tests = [p[:-3].replace('/', '.') for p in by_path
+                                 if _is_test_path(p)]
+                    if not all_tests:
                         outcomes.append({'spec': spec, 'ok': False, 'status': 'not_run',
                                          'detail': 'no test modules exercise this task code '
                                                    '%s — tests not run' % testable})
-                    continue
+                        continue
+                    modules = all_tests
+                    fallback_note = 'fallback: full suite (no test module imports this task code)'
                 argv = [sys.executable, '-m', 'unittest'] + modules
             result = executor.run(argv)
             ran_ok = result.exit_code == 0 and not result.timed_out
+            # P3: the outcome carries failing test names, tracebacks and
+            # assert(expected/actual) lines — bounded, not the whole log.
+            detail = ('ran: %s%s\n%s' % (
+                ', '.join(modules)[:200],
+                ('; ' + fallback_note) if fallback_note else '',
+                _excerpt_failures(result.stderr or result.stdout or '')))[:2600]
             outcomes.append({'spec': spec, 'ok': ran_ok,
                              'status': 'passed' if ran_ok else 'failed',
-                             'detail': (result.stderr or result.stdout or '')[-400:]})
+                             'detail': detail})
         else:
             outcomes.append({'spec': spec, 'ok': False, 'status': 'failed',
                              'detail': 'unknown verify spec'})
@@ -320,9 +457,16 @@ def component_checks(task_files, all_files):
         if not path or path not in by_path or not isinstance(by_path.get(path), str):
             outcomes.append({'spec': 'structure:%s' % path, 'ok': False, 'status': 'failed',
                              'detail': 'file missing after generation'})
-    scoped = [f for f in all_files if f['path'] in set(paths)]
-    report = coord.verify_interfaces(scoped)
+    # Import/export resolution must see the WHOLE project: a helper module
+    # created by repair (or by another task) is part of the layout — judging a
+    # task's imports against its own files only produced false 'missing
+    # module' failures (challenge case api_handlers/_body.py). Problems are
+    # still attributed to THIS task's files only.
+    report = coord.verify_interfaces(list(all_files))
+    owned_paths = set(paths)
     for problem in report['problems']:
+        if problem.get('path') not in owned_paths:
+            continue
         kind = 'syntax' if problem.get('kind') == 'syntax' else 'imports'
         outcomes.append({'spec': '%s:%s' % (kind, problem.get('path', '?')),
                          'ok': False, 'status': 'failed',
@@ -532,17 +676,61 @@ class PlanExecutor:
             pass
         return files, model
 
-    def _repair_task_files(self, goal, board, task, accumulated, outcomes):
+    def _admit_repair_file(self, file_obj, overlay, accumulated, admitted):
+        """P1: bounded admission of NEW helper modules proposed by repair.
+        A new file is accepted only when it (a) has a safe concrete project
+        path, (b) is a source/asset type, (c) lives inside the EXISTING project
+        layout (no surprise top-level packages), (d) serves the fix (imported
+        by the edited files or importing project modules) or is a test module,
+        and (e) fits the per-repair budget. Everything else is dropped with a
+        reason — the guard keeps its protective role."""
+        path = file_obj['path']
+        if not _valid_path(path):
+            return False, 'invalid path'
+        if not path.endswith(REPAIR_NEW_FILE_EXTS):
+            return False, 'not a source/asset file type'
+        if admitted >= MAX_NEW_FILES_PER_REPAIR:
+            return False, 'new-file budget per repair exhausted (%d)' % MAX_NEW_FILES_PER_REPAIR
+        parent = str(Path(path).parent)
+        known = {f['path'] for f in accumulated}
+        if parent not in ('.', ''):
+            prefix = parent + '/'
+            if not any(k.startswith(prefix) for k in known):
+                return False, 'new directory outside the existing project layout'
+        if _is_test_path(path):
+            return True, ''
+        kept_texts = [f['content'] for f in overlay if f['path'] != path]
+        if _repair_file_linked(path, file_obj['content'], kept_texts, known):
+            return True, ''
+        return False, 'not referenced by the fix and imports nothing from the project'
+
+    def _repair_task_files(self, goal, board, task, accumulated, outcomes,
+                           previous_attempts=None):
         """One bounded repair attempt for a task whose tests failed — same
         overlay discipline as the Studio improve_safe step. The model may
-        return ONLY the files it actually changed (subset of the task files)."""
-        failure = '; '.join('%s: %s' % (o['spec'], str(o.get('detail', ''))[:300])
-                            for o in outcomes if not o.get('ok'))
+        return the files it changed AND (P1) a bounded number of new helper
+        modules when the root cause needs one."""
+        # P3: structured failure evidence (test names, tracebacks,
+        # expected/actual), not a bare 'failed=tests' label.
+        failure = _failure_report(outcomes)
+        history_note = ''
+        attempts = previous_attempts or [h for h in self.repair_history
+                                         if h.get('task') == task['id']]
+        if attempts:
+            lines = []
+            for h in attempts[-MAX_REPAIRS_PER_TASK:]:
+                lines.append('attempt %s: changed %s; failed_before=%s; %s'
+                             % (h.get('attempt'), h.get('files'),
+                                h.get('failed_before'),
+                                h.get('result') or ('failed_after=%s' % h.get('failed_after'))))
+            history_note = ('PREVIOUS REPAIR ATTEMPTS (do NOT repeat a failed fix):\n'
+                            + '\n'.join(lines)[:1500])
         plan_view = {'tasks': [{'id': t['id'], 'title': t['title']} for t in board['tasks']],
                      'current_task': task['id'], 'repair_of': task['id']}
         allowed_paths = sorted({f['path'] for f in accumulated} | set(task['files']))
-        # Smart Repair context: contract violations + the interfaces of related
-        # files, so the model sees BOTH sides of a broken cross-file contract.
+        # P2 Smart Repair context: contract violations + API contract + DB
+        # schema + the content of import-graph neighbours BOTH directions —
+        # so the model sees every side of a broken cross-file contract.
         context_note = ''
         try:
             contract_result = contract_mod.check_contracts(accumulated)
@@ -553,41 +741,64 @@ class PlanExecutor:
                 if v['path'] in set(task['files']):
                     related_paths.update(v.get('related') or [])
             ctx = contract_result['context']
-            for pth in task['files']:
-                related_paths.update(ctx.get('imported_by', {}).get(pth, []))
-                related_paths.update(ctx.get('modules', {}).get(pth, {}).get(
-                    'imports_resolved', []))
+            related_paths |= _related_paths(ctx, task['files'], depth=2)
             related_paths.discard(None)
-            from project_context import public_api, render_contract
+            related_paths -= set(task['files'])
+            from project_context import render_contract
             parts = [contract_mod.contract_summary(violations),
-                     render_contract(ctx, limit_files=12)]
-            contents = [f for f in accumulated if f['path'] in related_paths][:3]
-            for f in contents:
-                body = '\n'.join(f['content'].splitlines()[:120])
+                     render_contract(ctx, limit_files=12),
+                     _db_schema_note(accumulated)]
+            manifest_note = 'PROJECT FILES: ' + ', '.join(
+                '%s(%d)' % (f['path'], len(f['content'].splitlines()))
+                for f in accumulated)[:1200]
+            parts.append(manifest_note)
+            contents = [f for f in accumulated if f['path'] in set(task['files'])]
+            contents += [f for f in accumulated if f['path'] in related_paths
+                         and f['path'] not in set(task['files'])]
+            for f in contents[:10]:
+                body = '\n'.join(f['content'].splitlines()[:80])
                 parts.append('RELATED FILE %s (adjust both sides if the contract is wrong):\n%s'
                              % (f['path'], body))
             context_note = '\n\n'.join(x for x in parts if x)
         except Exception:
             context_note = ''
         note = (multi_agent.mission('debugger') + '\n\n' + self.json_only +
-                ' The verification checks for task %s fail. Failure output: %s. '
+                ' The verification checks for task %s fail.\n%s\n%s\n'
                 'Return ONLY the files you change so the checks pass (fix the implementation first; '
                 'adjust tests only if they assert wrong behavior). The failing cause often lives in a '
                 'dependency file created by another task — you may change ANY project file from %s. '
+                'You may ALSO create at most %d NEW helper module(s) inside the existing project '
+                'layout (e.g. a shared util that breaks a circular import) — each new file must '
+                'be imported by your changed files or import project modules.\n'
                 'Shape: {"files":[{"path":"relative/path","content":"full text"}]}. '
                 'Imports must work for THIS layout (flat modules import directly); '
                 'never invent package names, never copy example text. Never claim tests ran.'
-                % (task['id'], failure, allowed_paths[:40]))
+                % (task['id'], failure, history_note, allowed_paths[:40],
+                   MAX_NEW_FILES_PER_REPAIR))
         data, model = self._validated(
             'developer', note,
             json.dumps({'goal': goal, 'plan': plan_view,
-                        'project_context': context_note[:6000]}, ensure_ascii=False),
-            lambda raw: aw.validate_files(raw.get('files') if isinstance(raw, dict) else raw))
+                        'project_context': context_note[:12000]}, ensure_ascii=False),
+            _validate_files_strict)
         allowed = set(allowed_paths) | set(task['files'])
-        files = [f for f in data if f['path'] in allowed]
-        # never silent: the caller logs what the model returned out of manifest
-        self.last_repair_dropped = sorted({f['path'] for f in data if f['path'] not in allowed})
-        return files, model
+        kept, dropped, reasons = [], [], {}
+        admitted = 0
+        for f in data:
+            if f['path'] in allowed:
+                kept.append(f)
+                continue
+            ok, reason = self._admit_repair_file(f, data, accumulated, admitted)
+            if ok:
+                kept.append(f)
+                admitted += 1
+            else:
+                dropped.append(f['path'])
+                reasons[f['path']] = reason
+        # never silent: the caller logs what was dropped and WHY
+        self.last_repair_dropped = sorted(dropped)
+        self.last_repair_drop_reasons = reasons
+        self.last_repair_added = [f['path'] for f in kept if f['path'] not in allowed]
+        return kept, model
 
     def run(self, goal, board=None, files=None, replan=True, event_sink=None,
             checkpoint_path=None, cancel_check=None, checkpoint_key=None):
@@ -769,16 +980,49 @@ class PlanExecutor:
             if not all(o['ok'] for o in outcomes):
                 for attempt in range(MAX_REPAIRS_PER_TASK):
                     failed_before = [o['spec'] for o in outcomes if not o['ok']]
-                    fixed, model = self._repair_task_files(goal, board, task, accumulated, outcomes)
+                    previous = [dict(h) for h in self.repair_history
+                                if h.get('task') == task['id']]
+                    try:
+                        fixed, model = self._repair_task_files(
+                            goal, board, task, accumulated, outcomes,
+                            previous_attempts=previous)
+                    except aw.WorkflowError as error:
+                        # P4: a hung/failed model call is data, never a crash —
+                        # recorded honestly, the run continues.
+                        self.repair_history.append(
+                            {'task': task['id'], 'attempt': attempt + 1, 'files': [],
+                             'failed_before': failed_before,
+                             'result': 'model error: %s' % str(error)[:160]})
+                        emit({'phase': 'repair-error', 'task': task['id'],
+                                      'attempt': attempt + 1, 'error': str(error)[:160]})
+                        continue
                     if getattr(self, 'last_repair_dropped', None):
+                        reasons = getattr(self, 'last_repair_drop_reasons', {}) or {}
                         emit({'phase': 'repair-oversized', 'task': task['id'],
-                                      'dropped': self.last_repair_dropped})
+                                      'dropped': self.last_repair_dropped,
+                                      'error': '; '.join('%s: %s' % (p, reasons.get(p, ''))
+                                                         for p in self.last_repair_dropped[:4])})
+                    if getattr(self, 'last_repair_added', None):
+                        emit({'phase': 'repair-added', 'task': task['id'],
+                                      'files': self.last_repair_added})
                     if not fixed:
                         self.repair_history.append(
                             {'task': task['id'], 'attempt': attempt + 1, 'files': [],
                              'failed_before': failed_before, 'result': 'no fix returned'})
                         break
                     overlay = {f['path']: f for f in fixed}
+                    signature = overlay_signature(fixed)
+                    # repeat guard: a byte-identical overlay of an EARLIER
+                    # failed attempt can only fail the same way — stop.
+                    if any(h.get('signature') == signature for h in previous):
+                        self.repair_history.append(
+                            {'task': task['id'], 'attempt': attempt + 1,
+                             'files': sorted(overlay), 'failed_before': failed_before,
+                             'signature': signature,
+                             'result': 'repeat of a previously failed overlay — skipped'})
+                        emit({'phase': 'repair-repeat', 'task': task['id'],
+                                      'attempt': attempt + 1})
+                        break
                     # no-progress guard: identical bytes = the model changed
                     # nothing — stop instead of burning the remaining attempts
                     before = {f['path']: f['content'] for f in accumulated}
@@ -786,6 +1030,7 @@ class PlanExecutor:
                         self.repair_history.append(
                             {'task': task['id'], 'attempt': attempt + 1,
                              'files': sorted(overlay), 'failed_before': failed_before,
+                             'signature': signature,
                              'result': 'no change returned — stopped (no progress)'})
                         emit({'phase': 'repair-nochange', 'task': task['id'],
                                       'attempt': attempt + 1})
@@ -797,7 +1042,7 @@ class PlanExecutor:
                     outcomes = recheck()
                     self.repair_history.append(
                         {'task': task['id'], 'attempt': attempt + 1, 'files': sorted(overlay),
-                         'failed_before': failed_before,
+                         'failed_before': failed_before, 'signature': signature,
                          'failed_after': [o['spec'] for o in outcomes if not o['ok']]})
                     if all(o['ok'] for o in outcomes):
                         break

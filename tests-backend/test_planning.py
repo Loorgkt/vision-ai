@@ -385,3 +385,76 @@ def test_verify_runs_tests_py_module_and_reports_result():
     outcomes = planning.run_verify(['tests'], bad, executor_factory=RealExec)
     tests = {o['spec']: o for o in outcomes}['tests']
     assert tests['status'] == 'failed', tests
+
+
+# ---- Smart Repair Engine FIX: syntax gate, failure excerpts, bug #4 ----
+
+def test_validate_files_strict_rejects_broken_python_and_recovers_escapes():
+    with pytest.raises(Exception) as err:
+        planning._validate_files_strict(
+            {'files': [{'path': 'app.py', 'content': 'def f(:\n    pass\n'}]})
+    assert 'syntax error' in str(err.value) and 'app.py' in str(err.value)
+    # flat-map reply shape is tolerated (the observed generate-error shape)
+    ok = planning._validate_files_strict({'a.py': 'x = 1\n', 'b.py': 'y = 2\n'})
+    assert [f['path'] for f in ok] == ['a.py', 'b.py']
+    # the literal-\n artifact is auto-recovered BEFORE the gate
+    got = planning._validate_files_strict(
+        {'files': [{'path': 'app.py', 'content': 'x = 1\\ny = 2\\nprint(x + y)'}]})
+    assert got[0]['content'].count('\n') == 2 and '\\n' not in got[0]['content']
+
+
+def test_excerpt_failures_keeps_names_tracebacks_and_asserts():
+    log = ('test_a (m.T) ... ok\n'
+           '======================================================================\n'
+           'FAIL: test_v (m.T)\n'
+           '----------------------------------------------------------------------\n'
+           'Traceback (most recent call last):\n'
+           '  File "test_m.py", line 5, in test_v\n'
+           '    self.assertEqual(m.V, 2)\n'
+           'AssertionError: 1 != 2\n'
+           '\n'
+           '----------------------------------------------------------------------\n'
+           'Ran 1 test in 0.001s\n'
+           '\n'
+           'FAILED (failures=1)\n')
+    ex = planning._excerpt_failures(log)
+    assert 'FAIL: test_v (m.T)' in ex
+    assert 'Traceback (most recent call last)' in ex
+    assert 'AssertionError: 1 != 2' in ex
+    assert 'FAILED (failures=1)' in ex
+    assert 'test_a' not in ex  # passing noise dropped
+
+
+def test_verify_scope_falls_back_to_real_suite(tmp_path):
+    """Bug #4 fix: integration tests that do not import the task code still
+    RUN (full-suite fallback) instead of an unfixable 'tests not run'."""
+    def factory(project_dir):
+        from restricted_executor import RestrictedExecutor
+        return RestrictedExecutor(project_dir, cpu_seconds=20, wall_seconds=40,
+                                  memory_mb=128, network='none')
+    files = [{'path': 'app.py', 'content': 'V = 1\n'},
+             {'path': 'tests/test_integration.py',
+              'content': 'import unittest\nclass T(unittest.TestCase):\n'
+                         '    def test_live(self):\n        self.assertTrue(True)\n'}]
+    outcomes = planning.run_verify(['tests'], files, factory, scope=['app.py'])
+    assert outcomes[0]['ok'] is True, outcomes
+    assert 'fallback: full suite' in outcomes[0]['detail']
+    # a project WITHOUT any test module is still honestly not_run
+    outcomes = planning.run_verify(['tests'], files[:1], factory, scope=['app.py'])
+    assert outcomes[0]['ok'] is False and outcomes[0]['status'] == 'not_run'
+
+
+def test_failure_report_is_structured_and_bounded():
+    outcomes = [
+        {'spec': 'tests', 'ok': False, 'status': 'failed',
+         'detail': 'FAIL: test_x (m.T)\nAssertionError: 1 != 2\n' + 'x' * 5000},
+        {'spec': 'contract', 'ok': False, 'status': 'failed',
+         'detail': 'missing export add_item', 'related': ['logic.py', 'gui.py']},
+        {'spec': 'component', 'ok': True, 'status': 'passed'},
+    ]
+    report = planning._failure_report(outcomes)
+    assert 'CHECK tests [failed]' in report
+    assert 'CHECK contract [failed]' in report
+    assert 'RELATED: logic.py, gui.py' in report
+    assert 'CHECK component' not in report
+    assert len(report) <= 3000

@@ -181,3 +181,45 @@ def test_validate_quality_run_shapes():
 def test_new_tools_registered():
     names = {t['name'] for t in tr.REGISTRY.list()}
     assert {'complexity_check', 'security_scan'} <= names
+
+
+def test_perf_probe_accepts_one_arg_executor_factory():
+    """Bug #3 fix: the trusted-executor seam is ONE argument
+    (executor_factory(project_dir)) — the old 2-arg call raised TypeError and
+    left the quality gate 'not_run' in every real run."""
+    service = '''import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8080)
+    args = parser.parse_args()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def do_GET(self):
+            body = b"pong"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
+
+if __name__ == "__main__":
+    main()
+'''
+    calls = []
+
+    def factory(project_dir):  # exactly one argument — the canonical seam
+        calls.append(project_dir)
+        from restricted_executor import RestrictedExecutor
+        return RestrictedExecutor(project_dir, cpu_seconds=20, wall_seconds=40,
+                                  memory_mb=128, network='host')
+
+    result = quality.perf_probe([{'path': 'app.py', 'content': service}],
+                                factory, requests=5)
+    assert result['probe'] == 'ok', result
+    assert len(calls) == 1
+    assert 200 in result['status_codes']

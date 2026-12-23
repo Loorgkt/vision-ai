@@ -234,7 +234,20 @@ def perf_probe(files, executor_factory, requests=20, warmup=3):
             extra_env[key] = 'http://127.0.0.1:9'
         else:
             extra_env[key] = 'quality-probe-placeholder'
-    executor = executor_factory(project_dir, extra_env)
+    # The trusted-executor seam is one-argument (executor_factory(project_dir)
+    # — improve.py/planning.py/launch_check). The extra env is attached
+    # best-effort instead of being passed as a second positional argument,
+    # which raised TypeError and left the quality gate 'not_run' forever.
+    try:
+        executor = executor_factory(project_dir, extra_env)
+    except TypeError:
+        executor = executor_factory(project_dir)
+        merged = dict(getattr(executor, 'extra_env', None) or {})
+        merged.update(extra_env)
+        try:
+            executor.extra_env = merged
+        except Exception:  # noqa: BLE001 - env is best-effort, never fatal
+            pass
     server = executor.spawn([sys.executable, entry, '--port', str(port)])
     timings, statuses, error = [], [], None
 
