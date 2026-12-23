@@ -133,3 +133,22 @@ def test_context_validates_input():
         ctx.build_context('nope')
     with pytest.raises(ctx.ContextError):
         ctx.build_context([{'path': 'x'}])
+
+
+def test_verb_calls_on_non_paths_are_not_routes():
+    """dict.get('key'), os.environ.get('X') and mock.patch('a.b.c') share the
+    verb attribute names with route registration — they are NOT routes."""
+    files = [
+        {'path': 'config.py', 'content':
+         'import os, unittest.mock\n'
+         'A = os.environ.get("LLM_BASE_URL", "x")\n'
+         'B = {"message": 1}.get("message")\n'
+         'C = unittest.mock.patch("ai_client.llm.urllib.request.Request")\n'
+         'def f():\n    pass\n'},
+        {'path': 'app.py', 'content':
+         'from flask import Flask\napp = Flask(__name__)\n\n'
+         '@app.route("/api/ping", methods=["GET"])\ndef ping():\n    return 1\n'},
+    ]
+    built = ctx.build_context(files)
+    rules = {r['rule'] for r in built['routes']}
+    assert rules == {'/api/ping'}, rules

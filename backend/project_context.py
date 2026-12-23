@@ -163,7 +163,10 @@ def _analyze_python(path, content):
                     if kw.arg == 'methods' and isinstance(kw.value, (ast.List, ast.Tuple)):
                         methods = {e.value for e in kw.value.elts
                                    if isinstance(e, ast.Constant) and isinstance(e.value, str)}
-                if rule is not None:
+                if rule is not None and rule.startswith('/'):
+                    # a route rule is a URL path: dict.get('key'),
+                    # os.environ.get('X') and mock.patch('a.b.c') share the
+                    # verb attribute names but are never routes
                     if methods is None:
                         if fn.attr == 'route':
                             methods = {'GET'}

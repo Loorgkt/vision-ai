@@ -197,3 +197,14 @@ def test_r3_function_backend_family_match_ok():
          "fetch('/todos', {method: 'GET'})\nfetch('/health', {method: 'GET'})\n"},
     ]
     assert _viol(files) == []
+
+
+# ---- regression: slashless rules/urls must never crash the pairing ----
+def test_slashless_rules_and_urls_do_not_crash():
+    files = [
+        {'path': 'main.py', 'content':
+         'import os\nKEY = os.environ.get("LLM_BASE_URL", "x")\n'},
+        {'path': 'api.js', 'content': "fetch('todos', {method: 'GET'})\n"},
+    ]
+    result = contract.check_contracts(files)   # must not raise IndexError
+    assert isinstance(result['violations'], list)

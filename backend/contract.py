@@ -44,6 +44,13 @@ def _normalize_url(url):
     return url.split('?')[0].rstrip('/') or '/'
 
 
+def _first_segment(path):
+    """First URL segment after the leading slash ('' when there is none) —
+    never crashes on slashless rules."""
+    parts = path.split('/')
+    return parts[1] if len(parts) > 1 else ''
+
+
 def _exports_map(context):
     exports = {}
     for path, mod in context['modules'].items():
@@ -215,7 +222,7 @@ def check_contracts(files, context=None, planned=None):
             continue
         closest = same_prefix or [
             r for r, _ in route_rules
-            if r['rule'].split('/')[1] == url.split('/')[1]]
+            if _first_segment(r['rule']) == _first_segment(url)]
         if not closest and not routes:
             # Function-based backend (no framework routes — the R3 benchmark
             # project): the URL's last segment must map to a project function
