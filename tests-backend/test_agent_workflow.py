@@ -297,3 +297,30 @@ def test_model_call_wall_clock_budget_bounds_hangs():
             return R()
 
     assert m._open_with_budget(FastOpener(), None, 1, 5) == b'{"ok": 1}'
+
+
+def test_gateway_complete_wall_clock_budget_bounds_dribble_hangs(monkeypatch):
+    """gateway.complete (the transport behind call_validated → planning's
+    architect/generate/repair) must be wall-clock bounded: live free models
+    dribbled bytes for 15-18 minutes while no socket timeout fired."""
+    import time as time_mod
+    import backend.agent_workflow as aw_mod
+
+    class DribbleGateway:
+        def complete(self, role, system, user):
+            time_mod.sleep(9)
+            raise AssertionError('must not be reached')
+
+    monkeypatch.setattr(aw_mod, 'MODEL_CALL_BUDGET', 0.2)
+    try:
+        aw_mod._complete_with_budget(DribbleGateway(), 'developer', 's', 'u')
+    except aw_mod.WorkflowError as error:
+        assert 'wall-clock budget' in str(error)
+    else:
+        raise AssertionError('expected WorkflowError')
+
+    class OkGateway:
+        def complete(self, role, system, user):
+            return '{"ok": true}', 'model-x'
+
+    assert aw_mod._complete_with_budget(OkGateway(), 'developer', 's', 'u', budget=5) == ('{"ok": true}', 'model-x')
