@@ -75,7 +75,7 @@ def _open_with_budget(opener, req, call_timeout, budget):
     try:
         return pool.submit(_read).result(timeout=budget)
     except concurrent.futures.TimeoutError as error:
-        raise TimeoutError('model call exceeded %ds wall-clock budget' % budget) from error
+        raise TimeoutError('Model unavailable: TimeoutError - model call exceeded %ds wall-clock budget' % budget) from error
     finally:
         pool.shutdown(wait=False)
 
@@ -103,7 +103,7 @@ def _complete_with_budget(gateway, role, system, user, budget=None):
     worker.start()
     worker.join(budget)
     if worker.is_alive():
-        raise WorkflowError('model call exceeded wall-clock budget of %ds' % budget)
+        raise WorkflowError('Model unavailable: TimeoutError - model call exceeded wall-clock budget of %ds' % budget)
     if 'error' in result:
         raise result['error']
     return result['value']
