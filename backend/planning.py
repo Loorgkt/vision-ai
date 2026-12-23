@@ -166,6 +166,20 @@ def normalize_board(data):
                 "%s" % (task['id'], spec, ref,
                         ('%r is produced by task %s' % (ref, owner[0])) if owner
                         else 'no task produces %r' % ref))
+    # tool:name specs must name a REAL registry tool — an invented name crashed
+    # run_verify live ('ToolError: Unknown tool'). The error goes back to the
+    # architect through the corrective retry.
+    known_tools = {t['name'] for t in tr.REGISTRY.list()}
+    for task in tasks:
+        for spec in task['verify']:
+            if not spec.startswith('tool:'):
+                continue
+            name = spec.split(':', 2)[1] if len(spec.split(':', 2)) == 3 else ''
+            if name not in known_tools:
+                raise PlanningError(
+                    "task %s: verify %r names unknown tool %r — available "
+                    "tools: %s" % (task['id'], spec, name,
+                                   ', '.join(sorted(known_tools))[:200]))
     for task in tasks:
         for dep in task['deps']:
             if dep not in ids:
@@ -353,7 +367,16 @@ def run_verify(verify, files, executor_factory=None, scope=None):
             if len(parts) != 3 or parts[2] not in by_path:
                 outcomes.append({'spec': spec, 'ok': False, 'detail': 'bad tool spec'})
                 continue
-            result = tr.REGISTRY.call(parts[1], {'text': by_path[parts[2]], 'path': parts[2]})
+            try:
+                result = tr.REGISTRY.call(parts[1], {'text': by_path[parts[2]], 'path': parts[2]})
+            except Exception as error:  # noqa: BLE001 - unknown tool/tool crash
+                # honest failure — an invented tool name must never crash the
+                # run (live: plan_run died on ToolError: Unknown tool)
+                available = ', '.join(t['name'] for t in tr.REGISTRY.list())[:200]
+                outcomes.append({'spec': spec, 'ok': False, 'status': 'failed',
+                                 'detail': 'tool check failed: %s (available tools: %s)'
+                                           % (str(error)[:120], available)})
+                continue
             bad = [e for e in result.get('errors', []) if e]
             tool_ok = result.get('ok', False) and not bad
             outcomes.append({'spec': spec, 'ok': tool_ok,

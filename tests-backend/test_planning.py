@@ -473,3 +473,19 @@ def test_board_tolerates_bare_string_shapes():
     t1 = b['tasks'][0]
     assert t1['files'] == ['a.py'] and t1['verify'] == ['tests']
     assert b['tasks'][1]['deps'] == ['t1']
+
+
+def test_unknown_tool_name_is_a_plan_error_and_verify_failure():
+    """Live crash 'ToolError: Unknown tool' must never kill the run: the
+    architect gets a corrective plan error, run_verify an honest failure."""
+    with pytest.raises(planning.PlanningError) as err:
+        planning.normalize_board(board(
+            task('t1', files=['a.py'], verify=['tool:check_imports:a.py'])))
+    assert 'unknown tool' in str(err.value) and 'available tools' in str(err.value)
+    # a real tool name passes the plan
+    planning.normalize_board(board(
+        task('t1', files=['a.py'], verify=['tool:py_lint:a.py'])))
+    # run_verify reports the unknown tool as a FAILED outcome, not a crash
+    outcomes = planning.run_verify(['tool:ghost:a.py'],
+                                   [{'path': 'a.py', 'content': 'x = 1\n'}])
+    assert outcomes[0]['ok'] is False and 'available tools' in outcomes[0]['detail']
