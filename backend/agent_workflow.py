@@ -55,6 +55,31 @@ def is_transient_error(error):
     return any(marker in text for marker in _TRANSIENT_MARKERS)
 
 
+MODEL_CALL_BUDGET = 420   # hard wall-clock per attempt: a slow-dribbling response
+                          # defeats urllib's per-socket timeout (live evidence:
+                          # repair calls hanging 20-30+ minutes)
+
+
+def _open_with_budget(opener, req, call_timeout, budget):
+    """HTTP read with BOTH a socket timeout and a wall-clock budget. urllib's
+    timeout covers individual socket operations — a response that trickles
+    bytes can extend past it indefinitely. On budget expiry raises TimeoutError
+    (the existing transient-error machinery retries/rotates honestly)."""
+    import concurrent.futures
+
+    def _read():
+        with opener.open(req, timeout=call_timeout) as response:
+            return response.read(1_000_001)
+
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    try:
+        return pool.submit(_read).result(timeout=budget)
+    except concurrent.futures.TimeoutError as error:
+        raise TimeoutError('model call exceeded %ds wall-clock budget' % budget) from error
+    finally:
+        pool.shutdown(wait=False)
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise WorkflowError('Provider redirect refused')
@@ -118,7 +143,7 @@ class FreeModelGateway:
                 call_timeout=self._call_timeout(role)
                 try:
                     started=time.time()
-                    with self.opener.open(req,timeout=call_timeout) as response: raw=response.read(1_000_001)
+                    raw=_open_with_budget(self.opener,req,call_timeout,MODEL_CALL_BUDGET)
                     if len(raw)>1_000_000: raise WorkflowError('Model response too large')
                     parsed=json.loads(raw);choice=parsed['choices'][0];text=choice['message']['content']
                     model_router.HEALTH.mark_result(model, True, latency_ms=(time.time()-started)*1000)

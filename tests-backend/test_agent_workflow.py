@@ -263,3 +263,37 @@ def test_normalize_keeps_parseable_content_untouched():
     good = 'x = "a\\nb"\nprint(x)\n'  # legitimate escapes inside a string
     assert m.normalize_model_newlines('app.py', good) == good
     assert m.normalize_model_newlines('style.css', 'a{\\n}') == 'a{\\n}'
+
+
+def test_model_call_wall_clock_budget_bounds_hangs():
+    """P4: a slow-dribbling response that defeats the socket timeout is cut at
+    the wall-clock budget with TimeoutError (transient — honest retry path)."""
+    import time as _t
+
+    class SlowOpener:
+        def open(self, req, timeout=None):
+            class R:
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    pass
+                def read(self, n):
+                    _t.sleep(1.5)
+                    return b'{}'
+            return R()
+
+    with pytest.raises(TimeoutError):
+        m._open_with_budget(SlowOpener(), None, 1, 0.2)
+
+    class FastOpener:
+        def open(self, req, timeout=None):
+            class R:
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    pass
+                def read(self, n):
+                    return b'{"ok": 1}'
+            return R()
+
+    assert m._open_with_budget(FastOpener(), None, 1, 5) == b'{"ok": 1}'
