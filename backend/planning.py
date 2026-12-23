@@ -104,9 +104,13 @@ def normalize_board(data):
         if not isinstance(title, str) or not 1 <= len(title.strip()) <= 300:
             raise PlanningError('Invalid task title')
         deps = item.get('deps') or []
+        if isinstance(deps, str):
+            deps = [deps]  # minor model sloppiness: one dep as a bare string
         if not isinstance(deps, list) or any(not isinstance(d, str) for d in deps):
             raise PlanningError('Invalid deps')
         files = item.get('files') or []
+        if isinstance(files, str):
+            files = [files]  # one file as a bare string — path rules still apply
         if not isinstance(files, list):
             raise PlanningError('Invalid task files')
         # Specification: invalid file paths are NEVER dropped silently. The
@@ -122,6 +126,8 @@ def normalize_board(data):
             raise PlanningError('task %s: the file manifest is empty — every task must '
                                 'declare the files it produces' % tid)
         verify = item.get('verify') or []
+        if isinstance(verify, str):
+            verify = [verify]  # one verify spec as a bare string
         if not isinstance(verify, list) or any(not isinstance(v, str) for v in verify):
             raise PlanningError('Invalid verify list')
         status = item.get('status', 'pending')

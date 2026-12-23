@@ -458,3 +458,18 @@ def test_failure_report_is_structured_and_bounded():
     assert 'RELATED: logic.py, gui.py' in report
     assert 'CHECK component' not in report
     assert len(report) <= 3000
+
+
+def test_board_tolerates_bare_string_shapes():
+    """Minor model sloppiness is flattened (documented intent of
+    normalize_board): 'verify'/'deps'/'files' as bare strings — the architect
+    must not crash the whole run over a format detail."""
+    b = planning.normalize_board({'tasks': [
+        {'id': 't1', 'title': 'one', 'deps': [], 'files': 'a.py',
+         'verify': 'tests', 'status': 'pending'},
+        {'id': 't2', 'title': 'two', 'deps': 't1', 'files': ['b.py'],
+         'verify': ['tests'], 'status': 'pending'},
+    ]})
+    t1 = b['tasks'][0]
+    assert t1['files'] == ['a.py'] and t1['verify'] == ['tests']
+    assert b['tasks'][1]['deps'] == ['t1']
