@@ -1,0 +1,152 @@
+name: inventory
+on:
+  push:
+    paths: [".github/workflows/inventory.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: main, fetch-depth: 50}
+      - name: Build inventory (read-only)
+        run: |
+          mkdir -p /tmp/inv
+          python3 - <<'PY'
+          import os, re, json, subprocess
+          BUDGET = 42000
+          def sh(*a):
+              return subprocess.run(a, capture_output=True, text=True).stdout
+          files = [f for f in sh('git', 'ls-files').splitlines() if f and os.path.isfile(f)]
+          APPLE = {'.swift', '.plist', '.storyboard', '.xib', '.entitlements', '.pbxproj', '.xcconfig',
+                   '.xcscheme', '.xcworkspacedata', '.strings', '.xcstrings'}
+          def cat(f):
+              p = f.lower(); ext = os.path.splitext(p)[1]
+              if ext in APPLE or '.xcodeproj/' in p or '.xcassets/' in p or p.endswith('package.swift'):
+                  return 'swift/apple'
+              if p.startswith('tests/') or '/tests/' in p: return 'tests'
+              if p.startswith('.github/'): return 'ci'
+              if ext == '.py': return 'python'
+              if ext in ('.js', '.ts', '.tsx', '.jsx', '.html', '.css', '.webmanifest'): return 'web'
+              if p in ('dockerfile', 'docker-compose.yml', 'requirements.txt') or p.startswith('deploy/'): return 'deploy'
+              if ext in ('.md', '.txt', '.rst'): return 'docs'
+              if ext in ('.json', '.yml', '.yaml', '.toml', '.ini', '.cfg'): return 'config'
+              return 'other'
+          def read(f):
+              try:
+                  if os.path.getsize(f) > 1_000_000: return None
+                  return open(f, encoding='utf-8').read()
+              except (OSError, UnicodeDecodeError):
+                  return None
+          info = {}
+          for f in files:
+              t = read(f)
+              info[f] = dict(cat=cat(f), size=os.path.getsize(f), lines=None if t is None else t.count('\n') + 1, text=t)
+          S = []   # (title, body), по убыванию важности
+          # 1. общее
+          s = "commit: " + sh('git', 'rev-parse', 'HEAD').strip() + "\n\nlog:\n" + sh('git', 'log', '--oneline', '-n', '30')
+          s += "\nremote branches:\n" + sh('git', 'branch', '-r')
+          s += "\ntop level:\n" + sh('git', 'ls-tree', '--name-only', 'HEAD')
+          S.append(("1. Overview", s))
+          # 2. категории
+          agg = {}
+          for f, i in info.items():
+              a = agg.setdefault(i['cat'], [0, 0, 0]); a[0] += 1; a[1] += i['lines'] or 0; a[2] += i['size']
+          S.append(("2. Categories (files, lines, bytes)", "\n".join(f"{k:12} {v[0]:5} {v[1]:8} {v[2]:10}" for k, v in sorted(agg.items()))))
+          # 3. ожидаемые файлы серверной версии
+          exp = ["vision/" + n + ".py" for n in "config db llm safefs sandbox checkpoints engine worker api graph review lock pm notify icons multimodel modelhub auth secrets_store diag app server updater worker_main".split()]
+          exp += ["vision/static/index.html", "vision/static/sw.js", "requirements.txt", "providers.json", "Dockerfile",
+                  "docker-compose.yml", "tests/helpers.py", "tests/test_core.py", "tests/test_engine.py", "tests/test_api.py",
+                  "tests/test_stage2.py", "tests/test_docker.py", "tests/test_multimodel.py", "tests/test_gateway.py",
+                  "tests/test_modelhub.py", "tests/test_updater.py", "deploy/updater.sh", "PROGRESS.md"]
+          S.append(("3. Expected server-side files", "\n".join(("PRESENT " if e in info else "MISSING ") + e for e in exp)))
+          # 4. README
+          rd = next((f for f in files if f.lower() == 'readme.md'), None)
+          S.append(("4. README (first 45 lines)", "\n".join((info[rd]['text'] or '').splitlines()[:45]) if rd else "no README.md"))
+          # 5. компоненты
+          COMP = {
+            'multi-model router / fallback': r'ModelRouter|ModelHub|fallback',
+            'LLM HTTP client': r'chat/completions|ollama|api\.groq\.com|generativelanguage|openrouter|URLSession',
+            'Planner': r'\b[Pp]lanner\b', 'Developer/Engine': r'class\s+\w*Engine|DeveloperEngine|AgentLoop|<write path',
+            'Reviewer': r'\b[Rr]eviewer?\b', 'Memory': r'\b[Mm]emory\b', 'Smart repair / debugger': r'[Rr]epair|[Dd]ebugger|[Ff]ixer',
+            'Sandbox / process run': r'docker|subprocess|Process\(\)|sandbox', 'Job queue / worker': r'heartbeat|claim|job_queue|\bworker\b',
+            'Project graph': r'project[_ ]graph|ast\.parse', 'Checkpoints': r'checkpoint', 'FastAPI server': r'FastAPI|uvicorn',
+            'SwiftUI': r'import SwiftUI', 'Providers config': r'providers\.json|models\.json',
+          }
+          lines = []
+          for name, rx in COMP.items():
+              hits = []
+              for f, i in info.items():
+                  if i['text'] and i['cat'] in ('python', 'swift/apple', 'web', 'tests', 'config'):
+                      n = len(re.findall(rx, i['text']))
+                      if n: hits.append((n, f))
+              hits.sort(reverse=True)
+              lines.append(f"{name}: " + (", ".join(f"{f}({n})" for n, f in hits[:7]) or "none"))
+          S.append(("5. Component detection (match counts)", "\n".join(lines)))
+          # 6. зависимости и конфиги (значения секретов маскируются)
+          def mask(o):
+              if isinstance(o, dict):
+                  return {k: ("***" if re.search(r'key|token|secret|pass', k, re.I) and isinstance(v, str) and k != 'api_key_env' else mask(v)) for k, v in o.items()}
+              if isinstance(o, list): return [mask(x) for x in o]
+              return o
+          s = ""
+          for f in ("requirements.txt", "Dockerfile", "pytest.ini"):
+              if f in info and info[f]['text']: s += f"--- {f}\n{info[f]['text'][:1500]}\n"
+          if 'providers.json' in info and info['providers.json']['text']:
+              try: s += "--- providers.json (masked)\n" + json.dumps(mask(json.loads(info['providers.json']['text'])), indent=1)[:2500] + "\n"
+              except ValueError: s += "--- providers.json: invalid JSON\n"
+          S.append(("6. Dependencies / configs", s or "none"))
+          # 7. сигнатуры
+          SIG = {'python': r'^\s*(?:async\s+)?(?:class|def)\s+\w+', 'web': r'^\s*(?:export\s+)?(?:async\s+)?(?:function|class)\s+\w+',
+                 'swift/apple': r'^\s*(?:(?:public|private|internal|final|open)\s+)*(?:class|struct|enum|protocol|actor|func)\s+\w+'}
+          s = ""; sw = 0
+          for f, i in sorted(info.items()):
+              rx = SIG.get(i['cat'])
+              if not rx or not i['text'] or not f.lower().endswith(('.py', '.js', '.ts', '.swift')): continue
+              if i['cat'] == 'swift/apple':
+                  sw += 1
+                  if sw > 60: continue
+              cap = 25 if i['cat'] == 'swift/apple' else 70
+              sig = [l.strip()[:110] for l in i['text'].splitlines() if re.match(rx, l)][:cap]
+              if sig: s += f"--- {f} ({i['lines']} lines)\n" + "\n".join(sig) + "\n"
+          S.append(("7. Signatures", s))
+          # 8. файлы по категориям
+          s = ""
+          for c in ('python', 'tests', 'web', 'deploy', 'ci', 'config', 'docs', 'other', 'swift/apple'):
+              fl = [f for f, i in sorted(info.items()) if i['cat'] == c]
+              s += f"## {c} ({len(fl)})\n" + "\n".join(f"{f} {info[f]['lines']}" for f in fl[:(40 if c == 'swift/apple' else 120)]) + "\n"
+          S.append(("8. File list (path, lines)", s))
+          # 9. секреты: только файл:строка:тип, значения не выводятся
+          PAT = {'sk/gsk key': r'\b(?:sk|gsk)[-_][A-Za-z0-9_-]{20,}', 'google key': r'AIza[0-9A-Za-z_-]{30,}',
+                 'github token': r'\bgh[pousr]_[A-Za-z0-9]{30,}', 'telegram token': r'\b\d{8,10}:[A-Za-z0-9_-]{35}\b',
+                 'private key': r'-----BEGIN [A-Z ]*PRIVATE KEY-----',
+                 'literal secret': r'(?i)(?:api[_-]?key|token|secret|password)\s*[:=]\s*["\'][^"\'\s]{12,}["\']'}
+          s = ""
+          for f, i in info.items():
+              if not i['text']: continue
+              for n, l in enumerate(i['text'].splitlines(), 1):
+                  for pn, rx in PAT.items():
+                      if re.search(rx, l): s += f"{f}:{n}: {pn}\n"
+          tracked = [f for f in files if f == '.env' or f.endswith(('.db', '.sqlite', '.key', '.pem')) or f.startswith('data/')]
+          if tracked: s += "tracked sensitive-looking files: " + ", ".join(tracked) + "\n"
+          S.append(("9. Secret scan (values NOT shown)", s or "nothing found"))
+          out, left = ["# INVENTORY (generated, read-only)\n"], BUDGET
+          for t, b in S:
+              chunk = f"\n## {t}\n{b.rstrip()}\n"
+              if len(chunk) > left: chunk = chunk[:max(left, 0)] + "\n...[truncated by budget]\n"
+              out.append(chunk); left -= len(chunk)
+          open('/tmp/inv/INVENTORY.md', 'w').write("".join(out))
+          PY
+          wc -c /tmp/inv/INVENTORY.md
+      - name: Publish to branch "inventory"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd /tmp/inv
+          git init -q -b inventory
+          git config user.name ci && git config user.email ci@users.noreply.github.com
+          git add INVENTORY.md && git commit -qm "inventory of main"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" inventory
