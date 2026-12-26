@@ -1,0 +1,117 @@
+name: inventory-backend
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/inventory-backend.yml']
+permissions:
+  contents: write
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build report
+        shell: bash
+        run: |
+          set +e
+          OUT=/tmp/BACKEND.md
+          sec() { { echo; echo "## $1"; echo '```'; } >> "$OUT"; }
+          end() { echo '```' >> "$OUT"; }
+          echo "# BACKEND INVENTORY (generated, read-only)" > "$OUT"
+
+          sec "1. python files in backend/ and sandbox/ (lines)"
+          find backend sandbox -type f -name '*.py' -print0 | xargs -0 wc -l | sort -rn | head -70 >> "$OUT"
+          end
+
+          sec "2. ls backend, requirements"
+          ls -la backend | head -80 >> "$OUT"
+          for f in requirements*.txt backend/requirements*.txt sandbox/requirements*.txt; do
+            [ -f "$f" ] && { echo "--- $f"; cat "$f"; } >> "$OUT"
+          done
+          end
+
+          sec "3. server framework imports"
+          grep -rnE "^(import|from) (fastapi|flask|aiohttp|starlette|uvicorn|http\.server|socketserver|asyncio)" backend --include=*.py | cut -c1-150 | head -30 >> "$OUT"
+          end
+
+          sec "4. routes (string paths)"
+          grep -rnE "['\"]/(api|v1|health|admin|auth|jobs|projects|chat|models|push)[A-Za-z0-9_/<>{}:.-]*['\"]" backend --include=*.py | cut -c1-170 | head -150 >> "$OUT"
+          end
+
+          sec "5. env variable names"
+          grep -rhoE "VISION_[A-Z_0-9]+" backend sandbox Dockerfile railway.toml 2>/dev/null | sort | uniq -c | sort -rn | head -60 >> "$OUT"
+          echo "--- other environ/getenv names"  >> "$OUT"
+          grep -rhoE "(environ|getenv)[^'\"]{0,12}['\"][A-Z][A-Z0-9_]+['\"]" backend sandbox 2>/dev/null | sort | uniq -c | sort -rn | head -60 >> "$OUT"
+          end
+
+          sec "6. auth"
+          grep -rnE "BACKEND_TOKEN|Authorization|Bearer|hmac|compare_digest" backend --include=*.py | cut -c1-150 | head -40 >> "$OUT"
+          end
+
+          sec "7. code execution"
+          grep -rnE "subprocess|docker|restricted_executor" backend --include=*.py | cut -c1-150 | head -50 >> "$OUT"
+          end
+
+          sec "8. classes in backend"
+          grep -nE "^class " backend/*.py | cut -c1-130 | head -200 >> "$OUT"
+          end
+
+          sec "9. top-level defs of key files"
+          for f in backend/agent_workflow.py backend/vision_backend.py backend/autonomous.py backend/planning.py backend/project_memory.py; do
+            echo "--- $f"; grep -nE "^(class |def |async def )" "$f" | cut -c1-120 | head -130
+          done >> "$OUT"
+          end
+
+          sec "10. railway.toml, Dockerfile tail"
+          cat railway.toml >> "$OUT" 2>&1
+          echo "--- Dockerfile tail" >> "$OUT"
+          tail -n 25 Dockerfile >> "$OUT"
+          end
+
+          sec "11. workflows (first 25 lines each)"
+          for f in .github/workflows/*; do echo "--- $f"; head -25 "$f"; done >> "$OUT"
+          end
+
+          sec "12. docs list"
+          ls docs | head -90 >> "$OUT"
+          end
+
+          sec "13. install test deps"
+          python -m pip install -q pytest pillow pywebpush py-vapid 2>&1 | tail -3 >> "$OUT"
+          [ -f backend/requirements.txt ] && python -m pip install -q -r backend/requirements.txt 2>&1 | tail -3 >> "$OUT"
+          end
+
+          sec "14. pytest tests-backend (no API keys)"
+          PYTHONPATH=. timeout 1500 python -m pytest tests-backend -q --tb=line -p no:cacheprovider 2>&1 | tail -80 | cut -c1-200 >> "$OUT"
+          end
+
+          sec "15. pytest tests-sandbox"
+          PYTHONPATH=. timeout 600 python -m pytest tests-sandbox -q --tb=line -p no:cacheprovider 2>&1 | tail -40 | cut -c1-200 >> "$OUT"
+          end
+
+          sed -E -i 's/(gsk_|AIza|sk-|ghp_)[A-Za-z0-9_-]{10,}/\1***/g' "$OUT"
+          wc -c "$OUT"
+      - name: Publish to branch inventory
+        shell: bash
+        run: |
+          set +e
+          git config user.name "inventory-bot"
+          git config user.email "inventory-bot@users.noreply.github.com"
+          git reset --hard -q
+          git clean -fdxq
+          git fetch origin inventory:refs/remotes/origin/inventory 2>/dev/null
+          if git rev-parse --verify -q origin/inventory >/dev/null; then
+            git checkout -q -B inventory origin/inventory
+          else
+            git checkout -q --orphan inventory
+            git rm -rfq .
+          fi
+          head -c 60000 /tmp/BACKEND.md > BACKEND.md
+          git add BACKEND.md
+          git commit -qm "backend inventory"
+          git push origin inventory
