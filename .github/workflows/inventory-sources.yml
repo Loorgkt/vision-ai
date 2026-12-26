@@ -1,0 +1,62 @@
+name: inventory-sources
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/inventory-sources.yml']
+permissions:
+  contents: write
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: bash
+        run: |
+          set +e
+          show() { echo; echo "### $1 [$2]"; echo '```'; sed -n "$2" "$1" | cut -c1-500; echo '```'; }
+          {
+            echo "# SOURCES 1 (gateway, read-only)"
+            show backend/agent_workflow.py '1,215p'
+            show backend/model_router.py '1,$p'
+            show backend/model_intelligence.py '1,$p'
+            echo; echo "### usage grep"; echo '```'
+            grep -rnE "FreeModelGateway|\.complete\(|_record_outcome|HealthRegistry|HealthProbeThread|model_intelligence|model_router" backend --include=*.py | cut -c1-200 | head -90
+            echo '```'
+          } > /tmp/SRC_1.md
+          {
+            echo "# SOURCES 2 (executor, server, docs)"
+            show sandbox/restricted_executor.py '1,$p'
+            show backend/vision_backend.py '616,720p'
+            show backend/vision_backend.py '1350,1399p'
+            show docs/sandbox-and-hosting-research.md '1,70p'
+            show docs/backend-deployment.md '1,50p'
+            echo; echo "### tests-backend seams"; echo '```'
+            ls tests-backend | head -60
+            grep -rnE "FreeModelGateway|class Fake|class Mock|def fake_" tests-backend | cut -c1-200 | head -40
+            echo '```'
+          } > /tmp/SRC_2.md
+          sed -E -i 's/(gsk_|AIza|sk-|ghp_)[A-Za-z0-9_-]{10,}/\1***/g' /tmp/SRC_1.md /tmp/SRC_2.md
+          wc -c /tmp/SRC_1.md /tmp/SRC_2.md
+      - name: Publish to branch inventory
+        shell: bash
+        run: |
+          set +e
+          git config user.name "inventory-bot"
+          git config user.email "inventory-bot@users.noreply.github.com"
+          git reset --hard -q
+          git clean -fdxq
+          git fetch origin inventory:refs/remotes/origin/inventory 2>/dev/null
+          if git rev-parse --verify -q origin/inventory >/dev/null; then
+            git checkout -q -B inventory origin/inventory
+          else
+            git checkout -q --orphan inventory
+            git rm -rfq .
+          fi
+          head -c 60000 /tmp/SRC_1.md > SRC_1.md
+          head -c 60000 /tmp/SRC_2.md > SRC_2.md
+          git add SRC_1.md SRC_2.md
+          git commit -qm "source excerpts"
+          git push origin inventory
